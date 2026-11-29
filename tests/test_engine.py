@@ -1,0 +1,228 @@
+"""Lifecycle and state-reconciliation tests for monitor.engine."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+SCRIPTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
+if SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, SCRIPTS_DIR)
+
+import monitor.classifier as classifier_mod  # noqa: E402
+import monitor.config as config_mod  # noqa: E402
+import monitor.engine as engine_mod  # noqa: E402
+
+
+class TestEngineLifecycle(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp_dir = tempfile.mkdtemp(prefix="cm_engine_")
+        self.app_root = os.path.join(self.tmp_dir, "app")
+        self.data_dir = os.path.join(self.tmp_dir, "data")
+        os.makedirs(self.data_dir, exist_ok=True)
+
+        self.cid = "11111111-2222-3333-4444-555555555555"
+        self.child_cid = "99999999-2222-3333-4444-555555555555"
+        self.untitled_cid = "22222222-2222-3333-4444-555555555555"
+
+        logs_dir = os.path.join(self.app_root, "brain", self.cid, ".system_generated", "logs")
+        os.makedirs(logs_dir, exist_ok=True)
+        self.transcript_path = os.path.join(logs_dir, "transcript.jsonl")
+
+        self.conv_db = {
+            self.cid: {
+                "id": self.cid,
+                "metadata": {"createTime": "2026-11-29T09:00:00Z", "rootConversationId": self.cid},
+                "annotations": {"title": "测试任务", "pinned": False},
+                "state": {"runState": "RUN_STATE_IDLE", "summary": "测试任务", "updateTime": "2026-11-29T09:00:00Z"},
+            },
+            self.untitled_cid: {
+                "id": self.untitled_cid,
+                "metadata": {"createTime": "2026-11-29T09:00:00Z", "rootConversationId": self.untitled_cid},
+                "annotations": {"title": "", "pinned": False},
+                "state": {"runState": "RUN_STATE_IDLE", "summary": "自动摘要标题", "updateTime": "2026-11-29T09:00:00Z"},
+            },
+            self.child_cid: {
+                "id": self.child_cid,
+                "metadata": {
+                    "createTime": "2026-11-29T09:00:00Z",
+                    "parentConversationId": self.cid,
+                    "rootConversationId": self.cid,
+                },
+                "annotations": {"title": "子代理任务", "pinned": False},
+                "state": {"runState": "RUN_STATE_RUNNING", "summary": "子代理", "updateTime": "2026-11-29T09:00:00Z"},
+            },
+        }
+
+        self._orig_find = engine_mod.find_language_server_info
+        self._orig_rpc = engine_mod.rpc_conversation
+        self._orig_list = engine_mod.list_all_conversations
+        self._orig_roots = classifier_mod.APP_DATA_ROOTS
+
+        def fake_find(force_refresh: bool = False, data_dir: str | None = None) -> tuple[str, str]:
+            return "127.0.0.1:9999", "fake-csrf"
+
+        def fake_rpc(method: str, payload: dict, addr: str | None = None, csrf: str | None = None) -> dict:
+            if method == "GetConversation":
+                return self.conv_db[payload["conversationId"]]
+            if method == "UpdateConversation":
+                conv = self.conv_db[payload["conversationId"]]
+                conv["annotations"].update(payload.get("annotations") or {})
+                return conv
+            return {}
+
+        def fake_list(addr: str, csrf: str, page_size: int = 50, max_pages: int = 1) -> list[dict]:
+            return list(self.conv_db.values())
+
+        engine_mod.find_language_server_info = fake_find
+        engine_mod.rpc_conversation = fake_rpc
+        engine_mod.list_all_conversations = fake_list
+        classifier_mod.APP_DATA_ROOTS = (self.app_root,)
+
+    def tearDown(self) -> None:
+        engine_mod.find_language_server_info = self._orig_find
+        engine_mod.rpc_conversation = self._orig_rpc
+        engine_mod.list_all_conversations = self._orig_list
+        classifier_mod.APP_DATA_ROOTS = self._orig_roots
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def _write_transcript(self, entry: dict) -> None:
+        with open(self.transcript_path, "w", encoding="utf-8") as fp:
+            fp.write(json.dumps(entry) + "\n")
+
+    def test_running_interrupted_resume_and_clear_lifecycle(self) -> None:
+        # 1. Start running -> pinned + 🟢; child conversation remains untouched
+        self.conv_db[self.cid]["state"]["runState"] = "RUN_STATE_RUNNING"
+        engine_mod.sync_all(self.data_dir, hint_cid=self.cid, hint_mode="running", fast_only=True)
+        self.assertTrue(self.conv_db[self.cid]["annotations"]["pinned"])
+        self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "🟢 测试任务")
+        engine_mod.sync_all(self.data_dir)
+        self.assertFalse(self.conv_db[self.child_cid]["annotations"]["pinned"])
+        self.assertEqual(self.conv_db[self.child_cid]["annotations"]["title"], "子代理任务")
+
+        # 2. Stop due to quota -> unpinned + 🟡 on left
+        self.conv_db[self.cid]["state"]["runState"] = "RUN_STATE_IDLE"
+        self._write_transcript({
+            "step_index": 10,
+            "type": "ERROR_MESSAGE",
+            "status": "DONE",
+            "error": "RESOURCE_EXHAUSTED: quota exceeded",
+            "created_at": "2026-11-29T09:01:00Z",
+        })
+        engine_mod.sync_all(
+            self.data_dir,
+            hint_cid=self.cid,
+            hint_mode="stopping",
+            fast_only=True,
+            stop_info={"termination_reason": "ERROR", "error": "RESOURCE_EXHAUSTED: quota exceeded"},
+        )
+        self.assertFalse(self.conv_db[self.cid]["annotations"]["pinned"])
+        self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "🟡 测试任务")
+
+        # 3. Switch 🟡 position to right -> updates title immediately
+        engine_mod.update_config(self.data_dir, interrupted_badge_pos="right")
+        self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "测试任务 🟡")
+
+        # 4. Resume running -> 🟡 disappears immediately, becomes 🟢 + pinned
+        self.conv_db[self.cid]["state"]["runState"] = "RUN_STATE_RUNNING"
+        engine_mod.sync_all(self.data_dir, hint_cid=self.cid, hint_mode="running", fast_only=True)
+        self.assertTrue(self.conv_db[self.cid]["annotations"]["pinned"])
+        self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "🟢 测试任务")
+
+        # 5. Normal stop -> unpinned + clean title
+        self.conv_db[self.cid]["state"]["runState"] = "RUN_STATE_IDLE"
+        self._write_transcript({
+            "step_index": 11,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "content": "done",
+            "created_at": "2026-11-29T09:02:00Z",
+        })
+        engine_mod.sync_all(
+            self.data_dir,
+            hint_cid=self.cid,
+            hint_mode="stopping",
+            fast_only=True,
+            stop_info={"termination_reason": "NO_TOOL_CALL", "error": ""},
+        )
+        self.assertFalse(self.conv_db[self.cid]["annotations"]["pinned"])
+        self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "测试任务")
+
+        # 6. Network interruption -> clear_interrupted prevents re-marking the same step
+        self._write_transcript({
+            "step_index": 12,
+            "type": "ERROR_MESSAGE",
+            "status": "DONE",
+            "error": "stream reading error: unexpected EOF",
+            "created_at": "2026-11-29T09:03:00Z",
+        })
+        engine_mod.sync_all(
+            self.data_dir,
+            hint_cid=self.cid,
+            hint_mode="stopping",
+            fast_only=True,
+            stop_info={"termination_reason": "ERROR", "error": "stream reading error: unexpected EOF"},
+        )
+        self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "测试任务 🟡")
+        engine_mod.clear_interrupted(self.data_dir, self.cid)
+        self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "测试任务")
+        engine_mod.sync_all(self.data_dir)
+        self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "测试任务")
+
+    def test_cancelling_never_pins_or_marks_yellow(self) -> None:
+        self.conv_db[self.cid]["state"]["runState"] = "RUN_STATE_CANCELLING"
+        engine_mod.sync_all(self.data_dir)
+        self.assertFalse(self.conv_db[self.cid]["annotations"]["pinned"])
+        self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "测试任务")
+
+        self.conv_db[self.cid]["state"]["runState"] = "RUN_STATE_IDLE"
+        engine_mod.sync_all(
+            self.data_dir,
+            hint_cid=self.cid,
+            hint_mode="stopping",
+            fast_only=True,
+            stop_info={"termination_reason": "USER_CANCELED", "error": ""},
+        )
+        self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "测试任务")
+
+    def test_untitled_conversation_restores_to_empty(self) -> None:
+        self.conv_db[self.untitled_cid]["state"]["runState"] = "RUN_STATE_RUNNING"
+        engine_mod.sync_all(self.data_dir)
+        self.assertEqual(self.conv_db[self.untitled_cid]["annotations"]["title"], "🟢 自动摘要标题")
+
+        self.conv_db[self.untitled_cid]["state"]["runState"] = "RUN_STATE_IDLE"
+        engine_mod.sync_all(
+            self.data_dir,
+            hint_cid=self.untitled_cid,
+            hint_mode="stopping",
+            fast_only=True,
+            stop_info={"termination_reason": "ERROR", "error": "HTTP 429 quota"},
+        )
+        self.assertEqual(self.conv_db[self.untitled_cid]["annotations"]["title"], "🟡 自动摘要标题")
+
+        engine_mod.restore_all_managed(self.data_dir)
+        self.assertEqual(self.conv_db[self.untitled_cid]["annotations"]["title"], "")
+
+    def test_legacy_config_migration_drops_removed_keys(self) -> None:
+        legacy_state = {
+            "config": {
+                "auto_pin": False,
+                "notify_on_complete": True,
+                "context_warn_tokens": 400000,
+                "budget_5h_tokens": 5000000,
+            }
+        }
+        with open(os.path.join(self.data_dir, "state.json"), "w", encoding="utf-8") as fp:
+            json.dump(legacy_state, fp)
+
+        loaded = config_mod.load_state(self.data_dir)
+        self.assertEqual(set(loaded["config"].keys()), set(config_mod.DEFAULT_CONFIG.keys()))
+        self.assertFalse(loaded["config"]["auto_pin"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,25 @@
+{
+  "conversation-monitor": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python scripts/sync_status.py --hook",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python scripts/sync_status.py --hook",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python scripts/sync_status.py --hook",
+        "timeout": 10
+      }
+    ]
+  }
+}

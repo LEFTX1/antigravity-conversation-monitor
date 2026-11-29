@@ -1,0 +1,31 @@
+"""Public package exports for the Antigravity conversation monitor."""
+
+from .classifier import classify_interruption, compose_title, inspect_tail_interruption, strip_status_badges
+from .config import DEFAULT_CONFIG, get_data_dir, load_state, log_msg
+from .engine import (
+    clear_interrupted,
+    get_snapshot,
+    restore_all_managed,
+    run_hook,
+    set_manual_pin,
+    sync_all,
+    update_config,
+)
+
+__all__ = [
+    "DEFAULT_CONFIG",
+    "classify_interruption",
+    "clear_interrupted",
+    "compose_title",
+    "get_data_dir",
+    "get_snapshot",
+    "inspect_tail_interruption",
+    "load_state",
+    "log_msg",
+    "restore_all_managed",
+    "run_hook",
+    "set_manual_pin",
+    "strip_status_badges",
+    "sync_all",
+    "update_config",
+]

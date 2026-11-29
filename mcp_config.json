@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "status": {
+      "command": "python",
+      "args": [
+        "${PLUGIN_ROOT}/scripts/mcp_server.py",
+        "--data_dir=${PLUGIN_DATA}"
+      ]
+    }
+  }
+}
