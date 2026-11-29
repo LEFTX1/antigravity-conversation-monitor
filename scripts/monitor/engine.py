@@ -619,6 +619,11 @@ def run_hook() -> None:
             "termination_reason": payload.get("terminationReason") or "",
             "error": payload.get("error") or "",
         }
+        log_msg(
+            data_dir,
+            f"Hook Stop {(cid or '')[:8]}: reason={stop_info['termination_reason'] or '-'} "
+            f"fullyIdle={payload.get('fullyIdle')} error={stop_info['error'][:160] or '-'}",
+        )
 
     try:
         sync_all(data_dir, hint_cid=cid, hint_mode=hint_mode, fast_only=bool(cid), stop_info=stop_info)
