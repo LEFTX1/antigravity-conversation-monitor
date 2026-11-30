@@ -59,6 +59,7 @@ RECENT_TAIL_WINDOW_SEC = 86400.0
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "auto_pin": True,
+    "unpin_after_view": True,
     "title_badge": True,
     "running_prefix": "🟢 ",
     "interrupted_badge": True,
@@ -133,6 +134,7 @@ def default_state() -> dict[str, Any]:
     return {
         "config": dict(DEFAULT_CONFIG),
         "managed_pins": [],
+        "pin_watch": {},
         "managed_titles": {},
         "active_runs": {},
         "stop_grace": {},
@@ -173,6 +175,7 @@ def load_state(data_dir: str) -> dict[str, Any]:
 
     base["managed_pins"] = list(dict.fromkeys(raw.get("managed_pins") or []))
     for dict_key in (
+        "pin_watch",
         "managed_titles",
         "active_runs",
         "stop_grace",

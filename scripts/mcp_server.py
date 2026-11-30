@@ -164,10 +164,11 @@ def sync_now() -> types.CallToolResult:
 @mcp.tool(
     name="set_monitor_config",
     title="配置运行置顶与状态圆点标识",
-    description="开关自动置顶、运行中 🟢 标题标、后台任务 🔵 标题标、中断/队列待发/草稿 🟡 标题标及 🟡 显示位置（left/right）。",
+    description="开关自动置顶、点击切换后取消置顶(unpin_after_view)、运行中 🟢 标题标、后台任务 🔵 标题标、中断/队列待发/草稿 🟡 标题标及 🟡 显示位置（left/right）。",
 )
 def set_monitor_config(
     auto_pin: bool | None = None,
+    unpin_after_view: bool | None = None,
     title_badge: bool | None = None,
     interrupted_badge: bool | None = None,
     interrupted_badge_pos: str | None = None,
@@ -177,6 +178,7 @@ def set_monitor_config(
     monitor.update_config(
         DATA_DIR,
         auto_pin=auto_pin,
+        unpin_after_view=unpin_after_view,
         title_badge=title_badge,
         interrupted_badge=interrupted_badge,
         interrupted_badge_pos=interrupted_badge_pos,

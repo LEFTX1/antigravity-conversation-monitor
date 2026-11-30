@@ -257,24 +257,39 @@ def extract_queued_user_messages(agent_state_update: dict[str, Any] | None) -> l
     return queued
 
 
+def _rpc_ls_service(
+    method: str,
+    payload: dict[str, Any] | None = None,
+    addr: str | None = None,
+    csrf: str | None = None,
+    timeout: float = 3.0,
+) -> dict[str, Any] | None:
+    """Invoke a LanguageServerService Connect JSON RPC method, or None on error."""
+    if not addr or not csrf:
+        addr, csrf = find_language_server_info()
+    if not addr or not csrf:
+        return None
+
+    url = f"http://{addr}/exa.language_server_pb.LanguageServerService/{method}"
+    body = json.dumps(payload or {}, ensure_ascii=False).encode("utf-8")
+    try:
+        req = urllib.request.Request(url, data=body, headers=_build_rpc_headers(csrf))
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="ignore")
+            data = json.loads(raw) if raw else {}
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return None
+
+
 def list_background_tasks(
     addr: str | None = None,
     csrf: str | None = None,
     timeout: float = 3.0,
 ) -> dict[str, list[dict[str, Any]]]:
     """Fetch currently running background tasks grouped by conversation ID."""
-    if not addr or not csrf:
-        addr, csrf = find_language_server_info()
-    if not addr or not csrf:
-        return {}
-
-    url = f"http://{addr}/exa.language_server_pb.LanguageServerService/ListBackgroundTasks"
-    try:
-        req = urllib.request.Request(url, data=b"{}", headers=_build_rpc_headers(csrf))
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="ignore")
-            data = json.loads(raw) if raw else {}
-    except Exception:
+    data = _rpc_ls_service("ListBackgroundTasks", {}, addr, csrf, timeout)
+    if not data:
         return {}
 
     grouped: dict[str, list[dict[str, Any]]] = {}
@@ -295,3 +310,22 @@ def list_background_tasks(
             }
         )
     return grouped
+
+
+def list_cascade_trajectories(
+    addr: str | None = None,
+    csrf: str | None = None,
+    timeout: float = 3.0,
+) -> dict[str, dict[str, Any]] | None:
+    """Fetch trajectory summaries keyed by conversation ID, or None if unavailable."""
+    data = _rpc_ls_service("GetAllCascadeTrajectories", {}, addr, csrf, timeout)
+    if data is None:
+        return None
+    summaries = data.get("trajectorySummaries") or {}
+    if not isinstance(summaries, dict):
+        return {}
+    return {
+        cid: summary
+        for cid, summary in summaries.items()
+        if cid and isinstance(summary, dict)
+    }

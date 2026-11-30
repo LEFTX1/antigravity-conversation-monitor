@@ -61,12 +61,14 @@ class TestEngineLifecycle(unittest.TestCase):
         self.app_storage_path = os.path.join(self.tmp_dir, "app_storage.json")
         self.queued_by_cid: dict[str, list[dict]] = {}
         self.bg_tasks_by_cid: dict[str, list[dict]] = {}
+        self.traj_db: dict[str, dict] = {}
 
         self._orig_find = engine_mod.find_language_server_info
         self._orig_rpc = engine_mod.rpc_conversation
         self._orig_list = engine_mod.list_all_conversations
         self._orig_stream = engine_mod.stream_agent_state_snapshot
         self._orig_bg_tasks = engine_mod.list_background_tasks
+        self._orig_trajs = engine_mod.list_cascade_trajectories
         self._orig_roots = classifier_mod.APP_DATA_ROOTS
         self._orig_storage = classifier_mod.APP_STORAGE_PATHS
 
@@ -91,11 +93,27 @@ class TestEngineLifecycle(unittest.TestCase):
         def fake_bg_tasks(addr: str | None = None, csrf: str | None = None, timeout: float = 3.0) -> dict[str, list[dict]]:
             return {k: list(v) for k, v in self.bg_tasks_by_cid.items() if v}
 
+        def fake_trajectories(addr: str | None = None, csrf: str | None = None, timeout: float = 3.0) -> dict[str, dict]:
+            res: dict[str, dict] = {}
+            for cid, conv in self.conv_db.items():
+                extra = self.traj_db.get(cid) or {}
+                ann = dict(conv.get("annotations") or {})
+                ann.update(extra.get("annotations") or {})
+                res[cid] = {
+                    "trajectoryMetadata": dict(conv.get("metadata") or {}),
+                    "annotations": ann,
+                    "lastUserInputTime": extra.get("lastUserInputTime", "2026-11-29T09:00:00Z"),
+                    "lastUserInputStepIndex": extra.get("lastUserInputStepIndex", 1),
+                    "lastModifiedTime": (conv.get("state") or {}).get("updateTime") or "2026-11-29T09:00:00Z",
+                }
+            return res
+
         engine_mod.find_language_server_info = fake_find
         engine_mod.rpc_conversation = fake_rpc
         engine_mod.list_all_conversations = fake_list
         engine_mod.stream_agent_state_snapshot = fake_stream
         engine_mod.list_background_tasks = fake_bg_tasks
+        engine_mod.list_cascade_trajectories = fake_trajectories
         classifier_mod.APP_DATA_ROOTS = (self.app_root,)
         classifier_mod.APP_STORAGE_PATHS = (self.app_storage_path,)
 
@@ -105,6 +123,7 @@ class TestEngineLifecycle(unittest.TestCase):
         engine_mod.list_all_conversations = self._orig_list
         engine_mod.stream_agent_state_snapshot = self._orig_stream
         engine_mod.list_background_tasks = self._orig_bg_tasks
+        engine_mod.list_cascade_trajectories = self._orig_trajs
         classifier_mod.APP_DATA_ROOTS = self._orig_roots
         classifier_mod.APP_STORAGE_PATHS = self._orig_storage
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
@@ -123,7 +142,7 @@ class TestEngineLifecycle(unittest.TestCase):
         self.assertFalse(self.conv_db[self.child_cid]["annotations"]["pinned"])
         self.assertEqual(self.conv_db[self.child_cid]["annotations"]["title"], "子代理任务")
 
-        # 2. Stop due to quota -> unpinned + 🟡 on left
+        # 2. Stop due to quota -> stays pinned awaiting user click; marks 🟡 on left
         self.conv_db[self.cid]["state"]["runState"] = "RUN_STATE_IDLE"
         self._write_transcript({
             "step_index": 10,
@@ -139,7 +158,7 @@ class TestEngineLifecycle(unittest.TestCase):
             fast_only=True,
             stop_info={"termination_reason": "ERROR", "error": "RESOURCE_EXHAUSTED: quota exceeded"},
         )
-        self.assertFalse(self.conv_db[self.cid]["annotations"]["pinned"])
+        self.assertTrue(self.conv_db[self.cid]["annotations"]["pinned"])
         self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "🟡 测试任务")
 
         # 3. Switch 🟡 position to right -> updates title immediately
@@ -152,7 +171,7 @@ class TestEngineLifecycle(unittest.TestCase):
         self.assertTrue(self.conv_db[self.cid]["annotations"]["pinned"])
         self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "🟢 测试任务")
 
-        # 5. Normal stop -> unpinned + clean title
+        # 5. Normal stop -> clean title, stays pinned until clicked and switched away
         self.conv_db[self.cid]["state"]["runState"] = "RUN_STATE_IDLE"
         self._write_transcript({
             "step_index": 11,
@@ -168,8 +187,15 @@ class TestEngineLifecycle(unittest.TestCase):
             fast_only=True,
             stop_info={"termination_reason": "NO_TOOL_CALL", "error": ""},
         )
-        self.assertFalse(self.conv_db[self.cid]["annotations"]["pinned"])
+        self.assertTrue(self.conv_db[self.cid]["annotations"]["pinned"])
         self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "测试任务")
+
+        self.traj_db[self.cid] = {"annotations": {"lastUserViewTime": "2026-11-29T09:02:30Z"}}
+        engine_mod.sync_all(self.data_dir)
+        self.assertTrue(self.conv_db[self.cid]["annotations"]["pinned"])
+        self.traj_db[self.untitled_cid] = {"annotations": {"lastUserViewTime": "2026-11-29T09:02:45Z"}}
+        engine_mod.sync_all(self.data_dir)
+        self.assertFalse(self.conv_db[self.cid]["annotations"]["pinned"])
 
         # 6. Network interruption -> clear_interrupted prevents re-marking the same step
         self._write_transcript({
@@ -314,7 +340,7 @@ class TestEngineLifecycle(unittest.TestCase):
         self.assertTrue(self.conv_db[self.cid]["annotations"]["pinned"])
         self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "🟢🔵 测试任务")
 
-        # 3. Interrupted with quota error while task still alive -> 🟡🔵, then 🔵 标题 🟡 when right
+        # 3. Interrupted with quota error while task still alive -> stays pinned awaiting click, shows 🟡🔵
         self.conv_db[self.cid]["state"]["runState"] = "RUN_STATE_IDLE"
         engine_mod.sync_all(
             self.data_dir,
@@ -323,8 +349,16 @@ class TestEngineLifecycle(unittest.TestCase):
             fast_only=True,
             stop_info={"termination_reason": "ERROR", "error": "HTTP 429 quota"},
         )
-        self.assertFalse(self.conv_db[self.cid]["annotations"]["pinned"])
+        self.assertTrue(self.conv_db[self.cid]["annotations"]["pinned"])
         self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "🟡🔵 测试任务")
+
+        # Once user clicks this chat and switches to another chat without follow-up -> unpins cleanly while keeping 🔵
+        self.traj_db[self.cid] = {"annotations": {"lastUserViewTime": "2026-11-30T09:01:00Z"}}
+        engine_mod.sync_all(self.data_dir)
+        self.assertTrue(self.conv_db[self.cid]["annotations"]["pinned"])
+        self.traj_db[self.untitled_cid] = {"annotations": {"lastUserViewTime": "2026-11-30T09:02:00Z"}}
+        engine_mod.sync_all(self.data_dir)
+        self.assertFalse(self.conv_db[self.cid]["annotations"]["pinned"])
 
         engine_mod.update_config(self.data_dir, interrupted_badge_pos="right")
         self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "🔵 测试任务 🟡")
@@ -344,6 +378,85 @@ class TestEngineLifecycle(unittest.TestCase):
         self.assertEqual(snap_after["counts"]["tasks"], 0)
         row_after = [r for r in snap_after["conversations"] if r["id"] == self.cid][0]
         self.assertFalse(row_after["hasBackgroundTask"])
+
+    def test_unpin_only_after_click_switch_and_no_followup(self) -> None:
+        # 1. User started cid (view 09:00), switched to untitled_cid (view 09:01), then cid finished
+        self.traj_db[self.cid] = {
+            "annotations": {"lastUserViewTime": "2026-11-30T09:00:00Z"},
+            "lastUserInputTime": "2026-11-30T09:00:00Z",
+            "lastUserInputStepIndex": 1,
+        }
+        self.traj_db[self.untitled_cid] = {"annotations": {"lastUserViewTime": "2026-11-30T09:01:00Z"}}
+
+        self.conv_db[self.cid]["state"]["runState"] = "RUN_STATE_RUNNING"
+        engine_mod.sync_all(self.data_dir, hint_cid=self.cid, hint_mode="running", fast_only=True)
+        self.assertTrue(self.conv_db[self.cid]["annotations"]["pinned"])
+
+        self.conv_db[self.cid]["state"]["runState"] = "RUN_STATE_IDLE"
+        engine_mod.sync_all(
+            self.data_dir,
+            hint_cid=self.cid,
+            hint_mode="stopping",
+            fast_only=True,
+            stop_info={"termination_reason": "NO_TOOL_CALL", "error": ""},
+        )
+        self.assertTrue(self.conv_db[self.cid]["annotations"]["pinned"])
+
+        # Switching untitled_cid even later without clicking cid MUST keep cid pinned
+        self.traj_db[self.untitled_cid]["annotations"]["lastUserViewTime"] = "2026-11-30T09:01:30Z"
+        engine_mod.sync_all(self.data_dir)
+        self.assertTrue(self.conv_db[self.cid]["annotations"]["pinned"])
+        snap1 = engine_mod.get_snapshot(self.data_dir)
+        row1 = [r for r in snap1["conversations"] if r["id"] == self.cid][0]
+        self.assertEqual(row1["pinHoldPhase"], "awaiting_click")
+
+        # 2. User clicks cid (09:02:00Z) -> still stays pinned while viewing cid
+        self.traj_db[self.cid]["annotations"]["lastUserViewTime"] = "2026-11-30T09:02:00Z"
+        engine_mod.sync_all(self.data_dir)
+        self.assertTrue(self.conv_db[self.cid]["annotations"]["pinned"])
+        snap2 = engine_mod.get_snapshot(self.data_dir)
+        row2 = [r for r in snap2["conversations"] if r["id"] == self.cid][0]
+        self.assertEqual(row2["pinHoldPhase"], "viewing")
+
+        # 3a. User sends a queued follow-up prompt and switches to untitled_cid -> stays pinned!
+        self.queued_by_cid[self.cid] = [
+            {"id": "q-followup", "sender": "user", "stepPayload": "continue"}
+        ]
+        self.traj_db[self.untitled_cid]["annotations"]["lastUserViewTime"] = "2026-11-30T09:03:00Z"
+        engine_mod.sync_all(self.data_dir)
+        self.assertTrue(self.conv_db[self.cid]["annotations"]["pinned"])
+
+        # 3b. Queued prompt drains & finishes quickly (input timestamp/step bumped) -> still stays pinned awaiting click
+        self.queued_by_cid[self.cid] = []
+        self.traj_db[self.cid]["lastUserInputTime"] = "2026-11-30T09:03:15Z"
+        self.traj_db[self.cid]["lastUserInputStepIndex"] = 5
+        engine_mod.sync_all(self.data_dir)
+        self.assertTrue(self.conv_db[self.cid]["annotations"]["pinned"])
+
+        # 4. User clicks cid after the follow-up reply (09:04:00Z), sends NO follow-up, then switches away (09:05:00Z) -> UNPIN!
+        self.traj_db[self.cid]["annotations"]["lastUserViewTime"] = "2026-11-30T09:04:00Z"
+        engine_mod.sync_all(self.data_dir)
+        self.assertTrue(self.conv_db[self.cid]["annotations"]["pinned"])
+
+        self.traj_db[self.untitled_cid]["annotations"]["lastUserViewTime"] = "2026-11-30T09:05:00Z"
+        engine_mod.sync_all(self.data_dir)
+        self.assertFalse(self.conv_db[self.cid]["annotations"]["pinned"])
+
+        # 5. Sole-active case: user is already viewing cid while it runs & finishes, then switches away without follow-up -> UNPIN!
+        self.traj_db[self.cid]["annotations"]["lastUserViewTime"] = "2026-11-30T09:06:00Z"
+        self.traj_db[self.cid]["lastUserInputTime"] = "2026-11-30T09:06:05Z"
+        self.traj_db[self.cid]["lastUserInputStepIndex"] = 7
+        self.conv_db[self.cid]["state"]["runState"] = "RUN_STATE_RUNNING"
+        engine_mod.sync_all(self.data_dir, hint_cid=self.cid, hint_mode="running", fast_only=True)
+        self.assertTrue(self.conv_db[self.cid]["annotations"]["pinned"])
+
+        self.conv_db[self.cid]["state"]["runState"] = "RUN_STATE_IDLE"
+        engine_mod.sync_all(self.data_dir)
+        self.assertTrue(self.conv_db[self.cid]["annotations"]["pinned"])
+
+        self.traj_db[self.untitled_cid]["annotations"]["lastUserViewTime"] = "2026-11-30T09:07:00Z"
+        engine_mod.sync_all(self.data_dir)
+        self.assertFalse(self.conv_db[self.cid]["annotations"]["pinned"])
 
 
 if __name__ == "__main__":

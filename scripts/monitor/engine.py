@@ -39,6 +39,7 @@ from .rpc import (
     is_child_conversation,
     list_all_conversations,
     list_background_tasks,
+    list_cascade_trajectories,
     rpc_conversation,
     stream_agent_state_snapshot,
 )
@@ -71,12 +72,181 @@ def _record_interrupted(
 
 def _clear_tracking_for_cid(state: dict[str, Any], managed_pins: set[str], cid: str) -> None:
     managed_pins.discard(cid)
+    state["pin_watch"].pop(cid, None)
     state["managed_titles"].pop(cid, None)
     state["active_runs"].pop(cid, None)
     state["interrupted"].pop(cid, None)
     state["pending_interrupt_check"].pop(cid, None)
     state["clean_stop"].pop(cid, None)
     state["user_canceled"].pop(cid, None)
+
+
+def _extract_traj_metrics(conv: dict[str, Any], traj: dict[str, Any] | None) -> tuple[float, float, int]:
+    """Return (last_view_ts, last_input_ts, last_input_step) for a conversation."""
+    t = traj if isinstance(traj, dict) else {}
+    c_ann = conv.get("annotations") or {}
+    t_ann = t.get("annotations") or {}
+    view_ts = max(
+        parse_iso_ts(c_ann.get("lastUserViewTime") or ""),
+        parse_iso_ts(t_ann.get("lastUserViewTime") or ""),
+    )
+    input_ts = parse_iso_ts(t.get("lastUserInputTime") or "")
+    raw_idx = t.get("lastUserInputStepIndex")
+    last_input_step = int(raw_idx) if isinstance(raw_idx, (int, float)) else -1
+    return view_ts, input_ts, last_input_step
+
+
+def _collect_view_times(
+    trajectories: dict[str, dict[str, Any]] | None,
+    by_id: dict[str, dict[str, Any]],
+) -> dict[str, float]:
+    """Collect lastUserViewTime across all known top-level conversations."""
+    views: dict[str, float] = {}
+    if isinstance(trajectories, dict):
+        for t_cid, t_info in trajectories.items():
+            t_meta = t_info.get("trajectoryMetadata") or {}
+            root_id = t_meta.get("rootConversationId") or ""
+            if t_meta.get("parentConversationId") or (root_id and root_id != t_cid):
+                continue
+            vt = parse_iso_ts(((t_info.get("annotations") or {}).get("lastUserViewTime")) or "")
+            if vt > 0:
+                views[t_cid] = vt
+    for c_cid, conv in by_id.items():
+        if is_child_conversation(conv):
+            continue
+        vt = parse_iso_ts(((conv.get("annotations") or {}).get("lastUserViewTime")) or "")
+        if vt > views.get(c_cid, 0.0):
+            views[c_cid] = vt
+    return views
+
+
+def _max_other_view_ts(views: dict[str, float], target_cid: str) -> float:
+    return max((v for k, v in views.items() if k != target_cid), default=0.0)
+
+
+def _record_running_pin_watch(
+    pin_watch: dict[str, Any],
+    cid: str,
+    now: float,
+    input_ts: float,
+    last_input_step: int,
+) -> None:
+    prev = pin_watch.get(cid)
+    started_ts = prev.get("run_started_ts", now) if isinstance(prev, dict) and prev.get("phase") == "running" else now
+    prev_in = float(prev.get("input_ts") or 0.0) if isinstance(prev, dict) else 0.0
+    prev_step = int(prev.get("last_input_step", -1)) if isinstance(prev, dict) else -1
+    pin_watch[cid] = {
+        "phase": "running",
+        "run_started_ts": started_ts,
+        "view_at_stop": 0.0,
+        "clicked_view_ts": 0.0,
+        "input_ts": max(prev_in, input_ts),
+        "last_input_step": max(prev_step, last_input_step),
+    }
+
+
+def _reset_idle_pin_watch(
+    view_ts: float,
+    other_max_view_ts: float,
+    has_queued: bool,
+    input_ts: float,
+    last_input_step: int,
+) -> dict[str, Any]:
+    if has_queued:
+        phase = "queued_wait"
+        clicked_ts = 0.0
+    elif view_ts > 0.0 and view_ts > other_max_view_ts + 1e-6:
+        phase = "viewing"
+        clicked_ts = view_ts
+    else:
+        phase = "awaiting_click"
+        clicked_ts = 0.0
+    return {
+        "phase": phase,
+        "view_at_stop": view_ts,
+        "clicked_view_ts": clicked_ts,
+        "input_ts": input_ts,
+        "last_input_step": last_input_step,
+    }
+
+
+def _reconcile_idle_managed_pin(
+    cid: str,
+    cur_pinned: bool,
+    has_queued: bool,
+    can_unpin_check: bool,
+    view_ts: float,
+    other_max_view_ts: float,
+    input_ts: float,
+    last_input_step: int,
+    trajectories_ok: bool,
+    cfg: dict[str, Any],
+    managed_pins: set[str],
+    pin_watch: dict[str, Any],
+    patch: dict[str, Any],
+) -> None:
+    """Keep auto-pinned chats pinned until clicked, switched away, and with no follow-up prompt."""
+    if cid not in managed_pins:
+        pin_watch.pop(cid, None)
+        return
+
+    if not cur_pinned:
+        managed_pins.discard(cid)
+        pin_watch.pop(cid, None)
+        return
+
+    if not cfg.get("auto_pin", True) or not cfg.get("unpin_after_view", True):
+        patch["pinned"] = False
+        managed_pins.discard(cid)
+        pin_watch.pop(cid, None)
+        return
+
+    if not trajectories_ok:
+        return
+
+    entry = pin_watch.get(cid)
+    if not isinstance(entry, dict) or entry.get("phase") == "running":
+        prev_in = float(entry.get("input_ts") or 0.0) if isinstance(entry, dict) else 0.0
+        prev_step = int(entry.get("last_input_step", -1)) if isinstance(entry, dict) else -1
+        pin_watch[cid] = _reset_idle_pin_watch(
+            view_ts,
+            other_max_view_ts,
+            has_queued,
+            max(prev_in, input_ts),
+            max(prev_step, last_input_step),
+        )
+        return
+
+    prev_in = float(entry.get("input_ts") or 0.0)
+    prev_step = int(entry.get("last_input_step", -1))
+    input_bumped = (input_ts > prev_in + 1e-6) or (
+        last_input_step >= 0 and prev_step >= 0 and last_input_step > prev_step
+    )
+    was_queued = entry.get("phase") == "queued_wait"
+
+    if has_queued or input_bumped or was_queued:
+        pin_watch[cid] = _reset_idle_pin_watch(
+            view_ts,
+            other_max_view_ts,
+            has_queued,
+            max(prev_in, input_ts),
+            max(prev_step, last_input_step),
+        )
+        return
+
+    if entry.get("phase") == "awaiting_click" and view_ts > float(entry.get("view_at_stop") or 0.0) + 1e-6:
+        entry["phase"] = "viewing"
+        entry["clicked_view_ts"] = view_ts
+        entry["view_at_stop"] = view_ts
+
+    if (
+        can_unpin_check
+        and entry.get("phase") == "viewing"
+        and other_max_view_ts > float(entry.get("clicked_view_ts") or 0.0) + 1e-6
+    ):
+        patch["pinned"] = False
+        managed_pins.discard(cid)
+        pin_watch.pop(cid, None)
 
 
 def _apply_stop_hint(
@@ -178,6 +348,7 @@ def sync_all(
         )
 
         managed_pins = set(state["managed_pins"])
+        pin_watch = state["pin_watch"]
         managed_titles = state["managed_titles"]
         active_runs = state["active_runs"]
         stop_grace = state["stop_grace"]
@@ -203,9 +374,11 @@ def sync_all(
             by_id = {c["id"]: c for c in convs if c.get("id")}
 
         bg_tasks_by_cid = list_background_tasks(addr, csrf)
+        trajectories = list_cascade_trajectories(addr, csrf)
 
         tracked_ids = (
             managed_pins
+            | set(pin_watch.keys())
             | set(managed_titles.keys())
             | set(active_runs.keys())
             | set(interrupted.keys())
@@ -228,6 +401,8 @@ def sync_all(
                     pass
 
         persisted_drafts = read_persisted_input_drafts()
+        view_ts_by_cid = _collect_view_times(trajectories, by_id)
+        trajectories_ok = (trajectories is not None) or bool(view_ts_by_cid)
         changes = 0
         for cid, conv in by_id.items():
             annotations = conv.get("annotations") or {}
@@ -253,6 +428,11 @@ def sync_all(
                         pass
                 continue
 
+            view_ts, input_ts, last_input_step = _extract_traj_metrics(
+                conv, trajectories.get(cid) if isinstance(trajectories, dict) else None
+            )
+            other_max_view_ts = _max_other_view_ts(view_ts_by_cid, cid)
+
             run_state = conv_state.get("runState") or "RUN_STATE_IDLE"
             if cid == hint_cid:
                 if hint_mode == "running" and run_state == "RUN_STATE_IDLE":
@@ -260,7 +440,12 @@ def sync_all(
                 elif hint_mode == "stopping":
                     run_state = "RUN_STATE_IDLE"
             elif cid in stop_grace and run_state in ACTIVE_STATES:
-                run_state = "RUN_STATE_IDLE"
+                pw = pin_watch.get(cid) or {}
+                pw_in = float(pw.get("input_ts") or 0.0)
+                if pw_in > 0 and input_ts > pw_in + 1e-6:
+                    stop_grace.pop(cid, None)
+                else:
+                    run_state = "RUN_STATE_IDLE"
 
             patch = {}
             if run_state in RUNNING_STATES:
@@ -272,15 +457,19 @@ def sync_all(
 
                 if cfg.get("auto_pin", True):
                     if not cur_pinned:
-                        if was_active and cid in managed_pins:
+                        if (was_active or cid in pin_watch) and cid in managed_pins:
                             managed_pins.discard(cid)
+                            pin_watch.pop(cid, None)
                         else:
                             patch["pinned"] = True
                             managed_pins.add(cid)
+                    if cid in managed_pins:
+                        _record_running_pin_watch(pin_watch, cid, now, input_ts, last_input_step)
                 else:
                     if cid in managed_pins and cur_pinned:
                         patch["pinned"] = False
                     managed_pins.discard(cid)
+                    pin_watch.pop(cid, None)
 
                 active_runs[cid] = run_state
 
@@ -289,13 +478,13 @@ def sync_all(
                 interrupted.pop(cid, None)
                 pending_check.pop(cid, None)
                 active_runs[cid] = run_state
+                if cid in managed_pins and not cur_pinned:
+                    managed_pins.discard(cid)
+                    pin_watch.pop(cid, None)
 
             else:
                 prev_run_state = active_runs.pop(cid, None)
-                if cid in managed_pins:
-                    if cur_pinned:
-                        patch["pinned"] = False
-                    managed_pins.discard(cid)
+                can_check_live = not fast_only or cid == hint_cid
 
                 if prev_run_state in CANCELLING_STATES:
                     user_canceled[cid] = now
@@ -305,7 +494,7 @@ def sync_all(
                     pending_check.pop(cid, None)
                 elif (
                     (cid not in interrupted or (interrupted.get(cid) or {}).get("reason") in LIVE_PENDING_REASONS)
-                    and (not fast_only or cid == hint_cid)
+                    and can_check_live
                 ):
                     tail = inspect_tail_interruption(cid)
                     if tail and tail["kind"] == "explicit":
@@ -340,49 +529,69 @@ def sync_all(
                                 tail["sig"],
                             )
 
-                # Reconcile live queued messages / persisted input drafts when not already error-interrupted
+                # Reconcile live queued messages / persisted drafts and managed-pin release rules
                 existing_reason = (interrupted.get(cid) or {}).get("reason")
-                if (existing_reason is None or existing_reason in LIVE_PENDING_REASONS) and (
-                    not fast_only or cid == hint_cid
-                ):
+                has_queued_live = existing_reason == "queued"
+                need_stream_check = can_check_live and (
+                    existing_reason is None or existing_reason in LIVE_PENDING_REASONS or cid in managed_pins
+                )
+                if need_stream_check:
                     agent_upd = stream_agent_state_snapshot(cid, addr, csrf)
                     queued_msgs = extract_queued_user_messages(agent_upd)
-                    draft_detail = persisted_drafts.get(cid)
-                    if queued_msgs:
-                        msg_ids = ",".join(str(m.get("id") or "") for m in queued_msgs)
-                        q_sig = f"queued:{msg_ids or len(queued_msgs)}"
-                        if dismissed.get(cid) != q_sig:
-                            _record_interrupted(
-                                interrupted,
-                                dismissed,
-                                cid,
-                                "queued",
-                                f"队列中有 {len(queued_msgs)} 条待发送消息",
-                                now,
-                                q_sig,
-                            )
+                    has_queued_live = bool(queued_msgs)
+                    if existing_reason is None or existing_reason in LIVE_PENDING_REASONS:
+                        draft_detail = persisted_drafts.get(cid)
+                        if queued_msgs:
+                            msg_ids = ",".join(str(m.get("id") or "") for m in queued_msgs)
+                            q_sig = f"queued:{msg_ids or len(queued_msgs)}"
+                            if dismissed.get(cid) != q_sig:
+                                _record_interrupted(
+                                    interrupted,
+                                    dismissed,
+                                    cid,
+                                    "queued",
+                                    f"队列中有 {len(queued_msgs)} 条待发送消息",
+                                    now,
+                                    q_sig,
+                                )
+                            elif existing_reason in LIVE_PENDING_REASONS:
+                                interrupted.pop(cid, None)
+                        elif draft_detail:
+                            d_sig = f"draft:{draft_detail}"
+                            if dismissed.get(cid) != d_sig:
+                                _record_interrupted(
+                                    interrupted,
+                                    dismissed,
+                                    cid,
+                                    "draft",
+                                    draft_detail,
+                                    now,
+                                    d_sig,
+                                )
+                            elif existing_reason in LIVE_PENDING_REASONS:
+                                interrupted.pop(cid, None)
                         elif existing_reason in LIVE_PENDING_REASONS:
                             interrupted.pop(cid, None)
-                    elif draft_detail:
-                        d_sig = f"draft:{draft_detail}"
-                        if dismissed.get(cid) != d_sig:
-                            _record_interrupted(
-                                interrupted,
-                                dismissed,
-                                cid,
-                                "draft",
-                                draft_detail,
-                                now,
-                                d_sig,
-                            )
-                        elif existing_reason in LIVE_PENDING_REASONS:
-                            interrupted.pop(cid, None)
-                    elif existing_reason in LIVE_PENDING_REASONS:
-                        interrupted.pop(cid, None)
-                    if not queued_msgs and str(dismissed.get(cid) or "").startswith("queued:"):
-                        dismissed.pop(cid, None)
-                    if not draft_detail and str(dismissed.get(cid) or "").startswith("draft:"):
-                        dismissed.pop(cid, None)
+                        if not queued_msgs and str(dismissed.get(cid) or "").startswith("queued:"):
+                            dismissed.pop(cid, None)
+                        if not draft_detail and str(dismissed.get(cid) or "").startswith("draft:"):
+                            dismissed.pop(cid, None)
+
+                _reconcile_idle_managed_pin(
+                    cid=cid,
+                    cur_pinned=cur_pinned,
+                    has_queued=has_queued_live,
+                    can_unpin_check=can_check_live,
+                    view_ts=view_ts,
+                    other_max_view_ts=other_max_view_ts,
+                    input_ts=input_ts,
+                    last_input_step=last_input_step,
+                    trajectories_ok=trajectories_ok,
+                    cfg=cfg,
+                    managed_pins=managed_pins,
+                    pin_watch=pin_watch,
+                    patch=patch,
+                )
 
             is_interrupted = cid in interrupted
             has_bg_task = bool(bg_tasks_by_cid.get(cid))
@@ -410,6 +619,8 @@ def sync_all(
                 except Exception as exc:
                     log_msg(resolved_dir, f"Failed UpdateConversation {cid[:8]}: {exc}")
 
+        for stale_cid in [k for k in pin_watch if k not in managed_pins]:
+            pin_watch.pop(stale_cid, None)
         state["managed_pins"] = sorted(managed_pins)
         state["last_sync_at"] = datetime.now(timezone.utc).isoformat()
         save_state(resolved_dir, state)
@@ -436,6 +647,7 @@ def get_snapshot(data_dir: str | None = None) -> dict[str, Any]:
     convs = list_all_conversations(addr, csrf, page_size=50, max_pages=1)
     bg_tasks_by_cid = list_background_tasks(addr, csrf)
     managed_pins = set(state["managed_pins"])
+    pin_watch = state.get("pin_watch") or {}
     interrupted_map = state.get("interrupted") or {}
     rows: list[dict[str, Any]] = []
     counts = {
@@ -499,6 +711,7 @@ def get_snapshot(data_dir: str | None = None) -> dict[str, Any]:
                 "backgroundTasks": tasks,
                 "pinned": pinned,
                 "managedPin": cid in managed_pins,
+                "pinHoldPhase": (pin_watch.get(cid) or {}).get("phase", "") if cid in managed_pins else "",
                 "starred": bool(ann.get("starred", False)),
                 "tags": ann.get("tags") or [],
                 "updateTime": st.get("updateTime") or meta.get("createTime") or "",
@@ -532,6 +745,7 @@ def set_manual_pin(data_dir: str | None, cid: str, pinned: bool) -> dict[str, An
         managed_pins = set(state["managed_pins"])
         managed_pins.discard(cid)
         state["managed_pins"] = sorted(managed_pins)
+        state["pin_watch"].pop(cid, None)
         save_state(resolved_dir, state)
 
     return rpc_conversation(
@@ -569,6 +783,7 @@ def clear_interrupted(data_dir: str | None, cid: str | None = None) -> dict[str,
 def update_config(
     data_dir: str | None,
     auto_pin: bool | None = None,
+    unpin_after_view: bool | None = None,
     title_badge: bool | None = None,
     interrupted_badge: bool | None = None,
     interrupted_badge_pos: str | None = None,
@@ -580,6 +795,8 @@ def update_config(
         state = load_state(resolved_dir)
         if auto_pin is not None:
             state["config"]["auto_pin"] = bool(auto_pin)
+        if unpin_after_view is not None:
+            state["config"]["unpin_after_view"] = bool(unpin_after_view)
         if title_badge is not None:
             state["config"]["title_badge"] = bool(title_badge)
         if interrupted_badge is not None:
@@ -631,6 +848,7 @@ def restore_all_managed(data_dir: str | None = None) -> dict[str, Any]:
             except Exception:
                 pass
         state["managed_pins"] = []
+        state["pin_watch"] = {}
         state["managed_titles"] = {}
         state["active_runs"] = {}
         state["interrupted"] = {}
