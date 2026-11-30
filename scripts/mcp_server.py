@@ -127,7 +127,7 @@ def monitor_app_html() -> str:
 @mcp.tool(
     name="open_conversation_monitor",
     title="打开对话状态监控面板",
-    description="打开实时对话状态监控看板，显示运行中 🟢、额度/网络中断 🟡 与自动置顶状态。",
+    description="打开实时对话状态监控看板，显示运行中 🟢、中断/队列待发/草稿 🟡 与自动置顶状态。",
     meta=PANE_META,
 )
 def open_conversation_monitor() -> types.CallToolResult:
@@ -139,7 +139,7 @@ def open_conversation_monitor() -> types.CallToolResult:
 @mcp.tool(
     name="get_monitor_snapshot",
     title="获取对话状态监控快照",
-    description="供界面轮询刷新所有对话的实时运行、中断与置顶状态。",
+    description="供界面轮询刷新所有对话的实时运行、中断、队列待发与置顶状态。",
     meta=APP_ONLY_META,
 )
 def get_monitor_snapshot() -> types.CallToolResult:
@@ -150,7 +150,7 @@ def get_monitor_snapshot() -> types.CallToolResult:
 @mcp.tool(
     name="sync_now",
     title="立即同步对话置顶与状态标识",
-    description="立即扫描全部对话并同步运行中置顶、🟢 运行标与 🟡 中断标。",
+    description="立即扫描全部对话并同步运行中置顶、🟢 运行标与 🟡 中断/待发标。",
 )
 def sync_now() -> types.CallToolResult:
     """Trigger an immediate full reconciliation pass."""
@@ -160,7 +160,7 @@ def sync_now() -> types.CallToolResult:
 @mcp.tool(
     name="set_monitor_config",
     title="配置运行置顶与状态圆点标识",
-    description="开关自动置顶、运行中 🟢 标题标、额度/网络中断 🟡 标题标及 🟡 显示位置（left/right）。",
+    description="开关自动置顶、运行中 🟢 标题标、中断/队列待发/草稿 🟡 标题标及 🟡 显示位置（left/right）。",
 )
 def set_monitor_config(
     auto_pin: bool | None = None,

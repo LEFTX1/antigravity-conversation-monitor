@@ -17,9 +17,11 @@ from monitor.classifier import (  # noqa: E402
     classify_interruption,
     compose_title,
     inspect_tail_interruption,
+    read_persisted_input_drafts,
     strip_status_badges,
 )
 from monitor.config import DEFAULT_CONFIG  # noqa: E402
+from monitor.rpc import extract_queued_user_messages  # noqa: E402
 
 
 class TestClassifier(unittest.TestCase):
@@ -132,6 +134,70 @@ class TestClassifier(unittest.TestCase):
             self.assertIsNone(inspect_tail_interruption(cid, app_data_roots=[tmp_dir]))
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_read_persisted_input_drafts(self) -> None:
+        tmp_dir = tempfile.mkdtemp(prefix="cm_draft_")
+        try:
+            storage_path = os.path.join(tmp_dir, "app_storage.json")
+            payload = {
+                "cid-text": {
+                    "editorStateJson": {
+                        "root": {
+                            "type": "root",
+                            "children": [
+                                {"type": "paragraph", "children": [{"type": "text", "text": "继续修复这个问题"}]}
+                            ],
+                        }
+                    },
+                    "media": [],
+                },
+                "cid-media": {
+                    "editorStateJson": {"root": {"type": "root", "children": [{"type": "paragraph", "children": []}]}},
+                    "media": [{"mediaId": "m1"}],
+                },
+                "cid-empty": {
+                    "editorStateJson": {
+                        "root": {
+                            "type": "root",
+                            "children": [{"type": "paragraph", "children": [{"type": "text", "text": "   "}]}],
+                        }
+                    },
+                    "media": [],
+                },
+                "__home__": {
+                    "editorStateJson": {
+                        "root": {
+                            "type": "root",
+                            "children": [{"type": "paragraph", "children": [{"type": "text", "text": "ignored"}]}],
+                        }
+                    },
+                    "media": [],
+                },
+            }
+            with open(storage_path, "w", encoding="utf-8") as fp:
+                json.dump({"conversation-input-drafts": json.dumps(payload)}, fp)
+
+            drafts = read_persisted_input_drafts([storage_path])
+            self.assertIn("cid-text", drafts)
+            self.assertIn("继续修复这个问题", drafts["cid-text"])
+            self.assertEqual(drafts["cid-media"], "输入框中有未发送内容")
+            self.assertNotIn("cid-empty", drafts)
+            self.assertNotIn("__home__", drafts)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_extract_queued_user_messages(self) -> None:
+        upd = {
+            "pendingAgentMessagesUpdate": {
+                "pendingAgentMessages": [
+                    {"id": "sys-1", "sender": "cid/task-1", "hideFromUser": True, "content": "canceled"},
+                    {"id": "usr-1", "sender": "user", "stepPayload": "abc", "deliveryStrategy": "MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE"},
+                ]
+            }
+        }
+        msgs = extract_queued_user_messages(upd)
+        self.assertEqual(len(msgs), 1)
+        self.assertEqual(msgs[0]["id"], "usr-1")
 
 
 if __name__ == "__main__":

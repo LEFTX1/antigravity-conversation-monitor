@@ -15,6 +15,7 @@ from .classifier import (
     compose_title,
     inspect_tail_interruption,
     parse_iso_ts,
+    read_persisted_input_drafts,
     strip_status_badges,
     truncate_summary,
 )
@@ -33,11 +34,15 @@ from .config import (
     state_lock,
 )
 from .rpc import (
+    extract_queued_user_messages,
     find_language_server_info,
     is_child_conversation,
     list_all_conversations,
     rpc_conversation,
+    stream_agent_state_snapshot,
 )
+
+LIVE_PENDING_REASONS = frozenset({"queued", "draft"})
 
 
 def _prune_ttl_map(mapping: dict[str, Any], now: float, predicate: Any) -> dict[str, Any]:
@@ -217,6 +222,7 @@ def sync_all(
                 except Exception:
                     pass
 
+        persisted_drafts = read_persisted_input_drafts()
         changes = 0
         for cid, conv in by_id.items():
             annotations = conv.get("annotations") or {}
@@ -292,7 +298,10 @@ def sync_all(
                     pending_check.pop(cid, None)
                 elif cid in user_canceled or cid in clean_stop:
                     pending_check.pop(cid, None)
-                elif cid not in interrupted and (not fast_only or cid == hint_cid):
+                elif (
+                    (cid not in interrupted or (interrupted.get(cid) or {}).get("reason") in LIVE_PENDING_REASONS)
+                    and (not fast_only or cid == hint_cid)
+                ):
                     tail = inspect_tail_interruption(cid)
                     if tail and tail["kind"] == "explicit":
                         is_recent = (
@@ -325,6 +334,50 @@ def sync_all(
                                 now,
                                 tail["sig"],
                             )
+
+                # Reconcile live queued messages / persisted input drafts when not already error-interrupted
+                existing_reason = (interrupted.get(cid) or {}).get("reason")
+                if (existing_reason is None or existing_reason in LIVE_PENDING_REASONS) and (
+                    not fast_only or cid == hint_cid
+                ):
+                    agent_upd = stream_agent_state_snapshot(cid, addr, csrf)
+                    queued_msgs = extract_queued_user_messages(agent_upd)
+                    draft_detail = persisted_drafts.get(cid)
+                    if queued_msgs:
+                        msg_ids = ",".join(str(m.get("id") or "") for m in queued_msgs)
+                        q_sig = f"queued:{msg_ids or len(queued_msgs)}"
+                        if dismissed.get(cid) != q_sig:
+                            _record_interrupted(
+                                interrupted,
+                                dismissed,
+                                cid,
+                                "queued",
+                                f"队列中有 {len(queued_msgs)} 条待发送消息",
+                                now,
+                                q_sig,
+                            )
+                        elif existing_reason in LIVE_PENDING_REASONS:
+                            interrupted.pop(cid, None)
+                    elif draft_detail:
+                        d_sig = f"draft:{draft_detail}"
+                        if dismissed.get(cid) != d_sig:
+                            _record_interrupted(
+                                interrupted,
+                                dismissed,
+                                cid,
+                                "draft",
+                                draft_detail,
+                                now,
+                                d_sig,
+                            )
+                        elif existing_reason in LIVE_PENDING_REASONS:
+                            interrupted.pop(cid, None)
+                    elif existing_reason in LIVE_PENDING_REASONS:
+                        interrupted.pop(cid, None)
+                    if not queued_msgs and str(dismissed.get(cid) or "").startswith("queued:"):
+                        dismissed.pop(cid, None)
+                    if not draft_detail and str(dismissed.get(cid) or "").startswith("draft:"):
+                        dismissed.pop(cid, None)
 
             is_interrupted = cid in interrupted
             new_title = _reconcile_title_patch(

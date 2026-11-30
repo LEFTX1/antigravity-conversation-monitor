@@ -28,6 +28,29 @@ APP_DATA_ROOTS: tuple[str, ...] = (
     os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-cli"),
 )
 
+
+def _default_app_storage_paths() -> tuple[str, ...]:
+    if sys.platform == "win32":
+        roaming = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
+        return (
+            os.path.join(roaming, "Antigravity", "app_storage.json"),
+            os.path.join(roaming, "Antigravity IDE", "app_storage.json"),
+        )
+    if sys.platform == "darwin":
+        support = os.path.join(os.path.expanduser("~"), "Library", "Application Support")
+        return (
+            os.path.join(support, "Antigravity", "app_storage.json"),
+            os.path.join(support, "Antigravity IDE", "app_storage.json"),
+        )
+    cfg_home = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return (
+        os.path.join(cfg_home, "Antigravity", "app_storage.json"),
+        os.path.join(cfg_home, "Antigravity IDE", "app_storage.json"),
+    )
+
+
+APP_STORAGE_PATHS: tuple[str, ...] = _default_app_storage_paths()
+
 LOG_MAX_BYTES = 512 * 1024
 STATE_TTL_SEC = 60.0
 STOP_GRACE_SEC = 3.0

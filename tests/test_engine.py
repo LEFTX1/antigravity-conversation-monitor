@@ -58,10 +58,15 @@ class TestEngineLifecycle(unittest.TestCase):
             },
         }
 
+        self.app_storage_path = os.path.join(self.tmp_dir, "app_storage.json")
+        self.queued_by_cid: dict[str, list[dict]] = {}
+
         self._orig_find = engine_mod.find_language_server_info
         self._orig_rpc = engine_mod.rpc_conversation
         self._orig_list = engine_mod.list_all_conversations
+        self._orig_stream = engine_mod.stream_agent_state_snapshot
         self._orig_roots = classifier_mod.APP_DATA_ROOTS
+        self._orig_storage = classifier_mod.APP_STORAGE_PATHS
 
         def fake_find(force_refresh: bool = False, data_dir: str | None = None) -> tuple[str, str]:
             return "127.0.0.1:9999", "fake-csrf"
@@ -78,16 +83,23 @@ class TestEngineLifecycle(unittest.TestCase):
         def fake_list(addr: str, csrf: str, page_size: int = 50, max_pages: int = 1) -> list[dict]:
             return list(self.conv_db.values())
 
+        def fake_stream(cid: str, addr: str | None = None, csrf: str | None = None, timeout: float = 2.0) -> dict:
+            return {"pendingAgentMessagesUpdate": {"pendingAgentMessages": list(self.queued_by_cid.get(cid) or [])}}
+
         engine_mod.find_language_server_info = fake_find
         engine_mod.rpc_conversation = fake_rpc
         engine_mod.list_all_conversations = fake_list
+        engine_mod.stream_agent_state_snapshot = fake_stream
         classifier_mod.APP_DATA_ROOTS = (self.app_root,)
+        classifier_mod.APP_STORAGE_PATHS = (self.app_storage_path,)
 
     def tearDown(self) -> None:
         engine_mod.find_language_server_info = self._orig_find
         engine_mod.rpc_conversation = self._orig_rpc
         engine_mod.list_all_conversations = self._orig_list
+        engine_mod.stream_agent_state_snapshot = self._orig_stream
         classifier_mod.APP_DATA_ROOTS = self._orig_roots
+        classifier_mod.APP_STORAGE_PATHS = self._orig_storage
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
     def _write_transcript(self, entry: dict) -> None:
@@ -222,6 +234,51 @@ class TestEngineLifecycle(unittest.TestCase):
         loaded = config_mod.load_state(self.data_dir)
         self.assertEqual(set(loaded["config"].keys()), set(config_mod.DEFAULT_CONFIG.keys()))
         self.assertFalse(loaded["config"]["auto_pin"])
+
+    def test_queued_messages_and_persisted_draft_badges_auto_clear(self) -> None:
+        # 1. Idle chat with queued user message -> marked 🟡
+        self.queued_by_cid[self.cid] = [
+            {"id": "q1", "sender": "user", "stepPayload": "x", "deliveryStrategy": "MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE"}
+        ]
+        engine_mod.sync_all(self.data_dir)
+        self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "🟡 测试任务")
+        snap = engine_mod.get_snapshot(self.data_dir)
+        row = [r for r in snap["conversations"] if r["id"] == self.cid][0]
+        self.assertEqual(row["interruptedReason"], "queued")
+
+        # 2. Manual dismiss hides q1, then new q2 re-marks 🟡
+        engine_mod.clear_interrupted(self.data_dir, self.cid)
+        self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "测试任务")
+        self.queued_by_cid[self.cid].append({"id": "q2", "sender": "user", "stepPayload": "y"})
+        engine_mod.sync_all(self.data_dir)
+        self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "🟡 测试任务")
+
+        # 3. Queue drains -> 🟡 disappears automatically
+        self.queued_by_cid[self.cid] = []
+        engine_mod.sync_all(self.data_dir)
+        self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "测试任务")
+
+        # 4. Persisted input draft in app_storage.json -> marked 🟡, auto-clears when removed
+        drafts = {
+            self.cid: {
+                "editorStateJson": {
+                    "root": {
+                        "type": "root",
+                        "children": [{"type": "paragraph", "children": [{"type": "text", "text": "未发送草稿"}]}],
+                    }
+                },
+                "media": [],
+            }
+        }
+        with open(self.app_storage_path, "w", encoding="utf-8") as fp:
+            json.dump({"conversation-input-drafts": json.dumps(drafts)}, fp)
+        engine_mod.sync_all(self.data_dir)
+        self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "🟡 测试任务")
+
+        with open(self.app_storage_path, "w", encoding="utf-8") as fp:
+            json.dump({"conversation-input-drafts": "{}"}, fp)
+        engine_mod.sync_all(self.data_dir)
+        self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "测试任务")
 
 
 if __name__ == "__main__":

@@ -9,11 +9,12 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from .config import APP_DATA_ROOTS, RUNNING_STATES
+from .config import APP_DATA_ROOTS, APP_STORAGE_PATHS, RUNNING_STATES
 
 INTERACTIVE_OR_TERMINAL_TOOLS = frozenset({"finish", "ask_question", "notify_user", "exit_plan_mode"})
 
 _TAIL_CACHE: dict[str, tuple[float, int, list[dict[str, Any]]]] = {}
+_DRAFTS_CACHE: dict[str, tuple[float, int, dict[str, str]]] = {}
 
 _CTX_PREFIX_RE = re.compile(r"^(?:\[?[🟠🔴]\s*\d+(?:\.\d+)?[kM]\]?\s*)+")
 _CTX_SUFFIX_RE = re.compile(r"(?:\s*\[?[🟠🔴]\s*\d+(?:\.\d+)?[kM]\]?)+$")
@@ -270,3 +271,82 @@ def inspect_tail_interruption(
             "ts": step_ts,
         }
     return None
+
+
+def _extract_lexical_text(node: Any, parts: list[str]) -> bool:
+    """Collect text from a Lexical AST node and return True if non-empty non-text nodes exist."""
+    if not isinstance(node, dict):
+        return False
+    node_type = node.get("type") or ""
+    if node_type == "text":
+        text = node.get("text")
+        if isinstance(text, str) and text.strip():
+            parts.append(text)
+        return False
+    has_rich = node_type not in ("root", "paragraph", "linebreak", "")
+    children = node.get("children")
+    if isinstance(children, list):
+        for child in children:
+            if _extract_lexical_text(child, parts):
+                has_rich = True
+    return has_rich
+
+
+def _draft_preview(draft: Any) -> str | None:
+    """Return a concise detail string if a conversation-input-drafts entry is non-empty."""
+    if not isinstance(draft, dict):
+        return None
+    media = draft.get("media")
+    has_media = isinstance(media, list) and len(media) > 0
+    parts: list[str] = []
+    editor_json = draft.get("editorStateJson")
+    has_rich = False
+    if isinstance(editor_json, dict) and isinstance(editor_json.get("root"), dict):
+        has_rich = _extract_lexical_text(editor_json["root"], parts)
+    text_preview = truncate_summary(" ".join(parts), 60)
+    if text_preview:
+        return f"输入框草稿：{text_preview}"
+    if has_media or has_rich:
+        return "输入框中有未发送内容"
+    return None
+
+
+def read_persisted_input_drafts(app_storage_paths: Sequence[str] | None = None) -> dict[str, str]:
+    """Read non-empty persisted input drafts from Antigravity's app_storage.json."""
+    paths = app_storage_paths if app_storage_paths is not None else APP_STORAGE_PATHS
+    drafts_by_cid: dict[str, str] = {}
+    for path in paths:
+        if not path or not os.path.exists(path):
+            continue
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+
+        cached = _DRAFTS_CACHE.get(path)
+        if cached and cached[0] == st.st_mtime and cached[1] == st.st_size:
+            for k, v in cached[2].items():
+                drafts_by_cid.setdefault(k, v)
+            continue
+
+        parsed_map: dict[str, str] = {}
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as fp:
+                storage = json.load(fp)
+            raw_drafts = storage.get("conversation-input-drafts") if isinstance(storage, dict) else None
+            if isinstance(raw_drafts, str) and raw_drafts.strip():
+                raw_drafts = json.loads(raw_drafts)
+            if isinstance(raw_drafts, dict):
+                for cid, entry in raw_drafts.items():
+                    if not isinstance(cid, str) or not cid or cid == "__home__" or cid.startswith("sideQuestionView"):
+                        continue
+                    preview = _draft_preview(entry)
+                    if preview:
+                        parsed_map[cid] = preview
+        except (OSError, ValueError):
+            parsed_map = {}
+
+        _DRAFTS_CACHE[path] = (st.st_mtime, st.st_size, parsed_map)
+        for k, v in parsed_map.items():
+            drafts_by_cid.setdefault(k, v)
+    return drafts_by_cid

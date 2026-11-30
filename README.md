@@ -46,7 +46,8 @@ curl -fsSL https://raw.githubusercontent.com/LEFTX1/antigravity-conversation-mon
 ## 核心特性 / Key Features
 
 - **运行中自动置顶与 `🟢` 状态标**：对话处于 `RUN_STATE_RUNNING` 时自动置顶到左侧栏顶部并加 `🟢 ` 前缀；运行结束后自动取消自动置顶并还原原标题（绝不覆盖用户手动置顶）。
-- **额度 / 网络中断 `🟡` 标记**：当任务因配额耗尽（`RESOURCE_EXHAUSTED`、`429`、`503`、`MAX_TOKEN_BUDGET_EXCEEDED` 等）或网络/流异常（`EOF`、`timeout`、`wsarecv`、`500`/`502`、`stream was interrupted` 等）中断时，自动在标题旁打上黄色圆点 `🟡`。
+- **额度 / 网络中断与队列待发 `🟡` 标记**：当任务因配额耗尽（`RESOURCE_EXHAUSTED`、`429`、`503`、`MAX_TOKEN_BUDGET_EXCEEDED` 等）、网络/流异常中断，或空闲对话仍存在队列待发消息（`Queued Messages`，通过 Language Server `StreamAgentStateUpdates` 实时读取）及持久化草稿（`app_storage.json` 的 `conversation-input-drafts`）时，自动在标题旁打上黄色圆点 `🟡`。
+  > **说明**：当前版本 Antigravity 默认关闭 `enable-input-draft-persistence` 实验开关，未发送的输入框内容仅保存在前端渲染进程内存中，不会落盘或通过 RPC 暴露；一旦客户端开启草稿持久化落盘，本插件即可同步识别并标 `🟡`。
 - **支持左侧 / 右侧自由切换**：可在交互面板或通过 MCP 工具将 `🟡` 位置切换为左侧（`🟡 标题`，默认）或右侧（`标题 🟡`），立即同步至左侧栏。
 - **重新运行自动消失**：中断的对话一旦重新开始运行，`🟡` 会立即自动移除并切换为 `🟢`（正常结束后恢复干净标题）；也支持手动一键清除单个或全部 `🟡`。
 - **零冗余、极简专注**：无任何 Token/上下文全量扫描、无桌面弹窗打扰；彻底忽略子代理（Subagent）会话与用户主动取消（`USER_CANCELED` / `RUN_STATE_CANCELLING`）。

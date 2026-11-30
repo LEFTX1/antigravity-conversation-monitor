@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 import time
 import urllib.error
 import urllib.request
@@ -193,3 +194,64 @@ def is_child_conversation(conv: dict[str, Any] | None) -> bool:
         return True
     root_id = meta.get("rootConversationId") or ""
     return bool(root_id and cid and root_id != cid)
+
+
+def stream_agent_state_snapshot(
+    cid: str,
+    addr: str | None = None,
+    csrf: str | None = None,
+    timeout: float = 2.0,
+) -> dict[str, Any]:
+    """Fetch the initial AgentStateUpdate frame (with zero-step bounds) via Connect streaming."""
+    if not cid:
+        return {}
+    if not addr or not csrf:
+        addr, csrf = find_language_server_info()
+    if not addr or not csrf:
+        return {}
+
+    url = f"http://{addr}/exa.language_server_pb.LanguageServerService/StreamAgentStateUpdates"
+    payload = {
+        "conversationId": cid,
+        "initialStepsPageBounds": {"startIndex": 0, "endIndexExclusive": 0},
+        "initialGeneratorMetadatasPageBounds": {"startIndex": 0, "endIndexExclusive": 0},
+        "initialExecutorMetadatasPageBounds": {"startIndex": 0, "endIndexExclusive": 0},
+        "disableRehydration": True,
+    }
+    raw_json = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    frame = struct.pack(">BI", 0, len(raw_json)) + raw_json
+    headers = {
+        "Content-Type": "application/connect+json",
+        "Connect-Protocol-Version": "1",
+        "x-antigravity-csrf-token": csrf,
+        "x-codeium-csrf-token": csrf,
+    }
+    try:
+        req = urllib.request.Request(url, data=frame, headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            hdr = resp.read(5)
+            if len(hdr) != 5:
+                return {}
+            flags, length = struct.unpack(">BI", hdr)
+            if flags != 0 or length <= 0:
+                return {}
+            body = resp.read(length).decode("utf-8", errors="ignore")
+            obj = json.loads(body)
+            upd = obj.get("update")
+            return upd if isinstance(upd, dict) else {}
+    except Exception:
+        return {}
+
+
+def extract_queued_user_messages(agent_state_update: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Return user-visible queued messages from an AgentStateUpdate payload."""
+    if not isinstance(agent_state_update, dict):
+        return []
+    pam = (agent_state_update.get("pendingAgentMessagesUpdate") or {}).get("pendingAgentMessages") or []
+    queued: list[dict[str, Any]] = []
+    for item in pam:
+        if not isinstance(item, dict) or item.get("hideFromUser"):
+            continue
+        if item.get("sender") == "user" or bool(item.get("stepPayload")):
+            queued.append(item)
+    return queued
