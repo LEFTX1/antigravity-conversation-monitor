@@ -6,7 +6,7 @@
 
 **轻量、专注的 Google Antigravity 对话运行与异常中断状态监控插件（MCP App）**
 
-**Lightweight status monitor for Google Antigravity: auto-pins running chats with `🟢` and marks quota/network interruptions with `🟡` (auto-clears on resume).**
+**Lightweight status monitor for Google Antigravity: auto-pins running chats with `🟢`, marks running background tasks with `🔵`, and marks quota/network interruptions, queued messages & drafts with `🟡` (auto-clears on resume).**
 
 [![Antigravity Plugin](https://img.shields.io/badge/Google_Antigravity-Plugin-10b981?style=flat-square&logo=google&logoColor=white)](https://github.com/LEFTX1/antigravity-conversation-monitor)
 [![MCP App](https://img.shields.io/badge/MCP-App_%26_Server-38bdf8?style=flat-square)](https://modelcontextprotocol.io)
@@ -46,6 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/LEFTX1/antigravity-conversation-mon
 ## 核心特性 / Key Features
 
 - **运行中自动置顶与 `🟢` 状态标**：对话处于 `RUN_STATE_RUNNING` 时自动置顶到左侧栏顶部并加 `🟢 ` 前缀；运行结束后自动取消自动置顶并还原原标题（绝不覆盖用户手动置顶）。
+- **后台任务 `🔵` 标识**：通过 Language Server `ListBackgroundTasks` 实时检测对话中正在运行的后台任务（包含异步命令任务与 `isDaemon` 常驻服务进程），自动添加蓝色圆点 `🔵`（**不自动置顶**，避免常驻服务长期霸占置顶栏；可与 `🟢`/`🟡` 叠加显示为 `🟢🔵 标题` 或 `🟡🔵 标题`），全部后台任务结束后自动移除。
 - **额度 / 网络中断与队列待发 `🟡` 标记**：当任务因配额耗尽（`RESOURCE_EXHAUSTED`、`429`、`503`、`MAX_TOKEN_BUDGET_EXCEEDED` 等）、网络/流异常中断，或空闲对话仍存在队列待发消息（`Queued Messages`，通过 Language Server `StreamAgentStateUpdates` 实时读取）及持久化草稿（`app_storage.json` 的 `conversation-input-drafts`）时，自动在标题旁打上黄色圆点 `🟡`。
   > **说明**：当前版本 Antigravity 默认关闭 `enable-input-draft-persistence` 实验开关，未发送的输入框内容仅保存在前端渲染进程内存中，不会落盘或通过 RPC 暴露；一旦客户端开启草稿持久化落盘，本插件即可同步识别并标 `🟡`。
 - **支持左侧 / 右侧自由切换**：可在交互面板或通过 MCP 工具将 `🟡` 位置切换为左侧（`🟡 标题`，默认）或右侧（`标题 🟡`），立即同步至左侧栏。
@@ -77,10 +78,10 @@ stateDiagram-v2
 | 工具名 | 说明 |
 | :--- | :--- |
 | `open_conversation_monitor` | 打开「对话状态监控」交互式面板（支持右侧辅助栏与全局视图） |
-| `sync_now` | 立即扫描并同步全部对话的置顶、`🟢` 运行标与 `🟡` 中断标 |
-| `set_monitor_config` | 配置 `auto_pin`、`title_badge`、`interrupted_badge` 及 `interrupted_badge_pos`（`left` / `right`） |
+| `sync_now` | 立即扫描并同步全部对话的置顶、`🟢` 运行标、`🔵` 后台任务标与 `🟡` 中断标 |
+| `set_monitor_config` | 配置 `auto_pin`、`title_badge`、`task_badge`、`interrupted_badge` 及 `interrupted_badge_pos`（`left` / `right`） |
 | `clear_interrupted` | 清除指定对话（传入 `conversation_id`）或全部对话的 `🟡` 中断标记 |
-| `restore_all` | 还原所有由本插件管理的自动置顶并清除全部 `🟢`/`🟡` 标题标识 |
+| `restore_all` | 还原所有由本插件管理的自动置顶并清除全部 `🟢`/`🔵`/`🟡` 标题标识 |
 
 ---
 
@@ -90,7 +91,8 @@ stateDiagram-v2
 | :--- | :--- | :--- | :--- |
 | `auto_pin` | `bool` | `true` | 运行中是否自动置顶到左侧栏顶部 |
 | `title_badge` | `bool` | `true` | 运行中是否在标题前加 `🟢 ` |
-| `interrupted_badge` | `bool` | `true` | 额度/网络中断时是否显示 `🟡` |
+| `task_badge` | `bool` | `true` | 对话存在运行中后台任务时是否添加 `🔵`（不自动置顶） |
+| `interrupted_badge` | `bool` | `true` | 额度/网络中断或队列待发时是否显示 `🟡` |
 | `interrupted_badge_pos` | `"left" \| "right"` | `"left"` | `🟡` 显示在标题左侧（`🟡 标题`）还是右侧（`标题 🟡`） |
 | `poll_interval` | `float` | `2.5` | 后台轮询兜底间隔（秒，最小 `2.0`） |
 

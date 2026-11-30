@@ -255,3 +255,43 @@ def extract_queued_user_messages(agent_state_update: dict[str, Any] | None) -> l
         if item.get("sender") == "user" or bool(item.get("stepPayload")):
             queued.append(item)
     return queued
+
+
+def list_background_tasks(
+    addr: str | None = None,
+    csrf: str | None = None,
+    timeout: float = 3.0,
+) -> dict[str, list[dict[str, Any]]]:
+    """Fetch currently running background tasks grouped by conversation ID."""
+    if not addr or not csrf:
+        addr, csrf = find_language_server_info()
+    if not addr or not csrf:
+        return {}
+
+    url = f"http://{addr}/exa.language_server_pb.LanguageServerService/ListBackgroundTasks"
+    try:
+        req = urllib.request.Request(url, data=b"{}", headers=_build_rpc_headers(csrf))
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="ignore")
+            data = json.loads(raw) if raw else {}
+    except Exception:
+        return {}
+
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for entry in data.get("tasks") or []:
+        if not isinstance(entry, dict):
+            continue
+        cid = entry.get("conversationId") or ""
+        task = entry.get("task") or {}
+        if not cid or not isinstance(task, dict):
+            continue
+        grouped.setdefault(cid, []).append(
+            {
+                "taskId": task.get("taskId") or "",
+                "toolName": task.get("toolName") or "",
+                "summary": task.get("toolSummary") or task.get("toolName") or "后台任务",
+                "isDaemon": bool(task.get("isDaemon", False)),
+                "startTime": task.get("startTime") or "",
+            }
+        )
+    return grouped

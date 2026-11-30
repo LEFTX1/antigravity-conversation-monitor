@@ -64,6 +64,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "interrupted_badge": True,
     "interrupted_symbol": "🟡",
     "interrupted_badge_pos": "left",
+    "task_badge": True,
+    "task_symbol": "🔵",
     "poll_interval": 2.5,
 }
 

@@ -50,12 +50,12 @@ _NETWORK_RE = re.compile(
 
 
 def strip_status_badges(title: str, config: dict[str, Any] | None = None) -> str:
-    """Strip leading/trailing running, interruption, and legacy context badges."""
+    """Strip leading/trailing running, interruption, task, and legacy context badges."""
     if not title:
         return ""
 
-    leading = ["🟢 ", "🟡 ", "🟢", "🟡"]
-    trailing = [" 🟡", "🟡", " 🟢", "🟢"]
+    leading = ["🟢 ", "🟡 ", "🔵 ", "🟢", "🟡", "🔵"]
+    trailing = [" 🟡", "🟡", " 🟢", "🟢", " 🔵", "🔵"]
 
     if config:
         rp = config.get("running_prefix") or ""
@@ -68,14 +68,15 @@ def strip_status_badges(title: str, config: dict[str, Any] | None = None) -> str
                 if item not in trailing:
                     trailing.insert(0, item)
 
-        sym = (config.get("interrupted_symbol") or "").strip()
-        if sym:
-            for item in (f"{sym} ", sym):
-                if item not in leading:
-                    leading.insert(0, item)
-            for item in (f" {sym}", sym):
-                if item not in trailing:
-                    trailing.insert(0, item)
+        for key in ("interrupted_symbol", "task_symbol"):
+            sym = (config.get(key) or "").strip()
+            if sym:
+                for item in (f"{sym} ", sym):
+                    if item not in leading:
+                        leading.insert(0, item)
+                for item in (f" {sym}", sym):
+                    if item not in trailing:
+                        trailing.insert(0, item)
 
     result = title
     changed = True
@@ -102,20 +103,41 @@ def strip_status_badges(title: str, config: dict[str, Any] | None = None) -> str
     return result.strip()
 
 
-def compose_title(clean_title: str, run_state: str, is_interrupted: bool, cfg: dict[str, Any]) -> str:
-    """Compose the desired sidebar title based on running/interrupted state and config."""
+def compose_title(
+    clean_title: str,
+    run_state: str,
+    is_interrupted: bool,
+    cfg: dict[str, Any],
+    has_bg_task: bool = False,
+) -> str:
+    """Compose the desired sidebar title based on running, interrupted, and background task state."""
+    task_sym = ""
+    if has_bg_task and cfg.get("task_badge", True):
+        task_sym = (cfg.get("task_symbol") or "🔵").strip() or "🔵"
+
     if run_state in RUNNING_STATES:
         if cfg.get("title_badge", True):
-            return f"{cfg.get('running_prefix', '🟢 ')}{clean_title}"
-        return clean_title
-    if run_state not in ("RUN_STATE_IDLE", "") or not is_interrupted:
-        return clean_title
-    if cfg.get("interrupted_badge", True):
+            if not task_sym:
+                return f"{cfg.get('running_prefix', '🟢 ')}{clean_title}"
+            run_sym = (cfg.get("running_prefix") or "🟢 ").strip() or "🟢"
+            return f"{run_sym}{task_sym} {clean_title}"
+        return f"{task_sym} {clean_title}" if task_sym else clean_title
+
+    left_parts: list[str] = []
+    right_part = ""
+    if run_state in ("RUN_STATE_IDLE", "") and is_interrupted and cfg.get("interrupted_badge", True):
         sym = (cfg.get("interrupted_symbol") or "🟡").strip() or "🟡"
         if cfg.get("interrupted_badge_pos", "left") == "right":
-            return f"{clean_title} {sym}"
-        return f"{sym} {clean_title}"
-    return clean_title
+            right_part = sym
+        else:
+            left_parts.append(sym)
+    if task_sym:
+        left_parts.append(task_sym)
+
+    out = f"{''.join(left_parts)} {clean_title}" if left_parts else clean_title
+    if right_part:
+        out = f"{out} {right_part}"
+    return out
 
 
 def truncate_summary(summary: str, max_len: int = 36) -> str:

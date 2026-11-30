@@ -78,14 +78,23 @@ class TestClassifier(unittest.TestCase):
         cfg_right = dict(DEFAULT_CONFIG, interrupted_badge_pos="right")
 
         self.assertEqual(strip_status_badges("🟢 任务一"), "任务一")
+        self.assertEqual(strip_status_badges("🔵 任务一"), "任务一")
+        self.assertEqual(strip_status_badges("🟢🔵 任务一"), "任务一")
+        self.assertEqual(strip_status_badges("🟡🔵 任务一"), "任务一")
+        self.assertEqual(strip_status_badges("🔵 任务一 🟡"), "任务一")
         self.assertEqual(strip_status_badges("🟡 任务一"), "任务一")
         self.assertEqual(strip_status_badges("任务一 🟡"), "任务一")
         self.assertEqual(strip_status_badges("🟠400k 任务一 [🔴500k]"), "任务一")
 
         self.assertEqual(compose_title("任务一", "RUN_STATE_RUNNING", False, cfg_left), "🟢 任务一")
+        self.assertEqual(compose_title("任务一", "RUN_STATE_RUNNING", False, cfg_left, has_bg_task=True), "🟢🔵 任务一")
         self.assertEqual(compose_title("任务一", "RUN_STATE_CANCELLING", True, cfg_left), "任务一")
+        self.assertEqual(compose_title("任务一", "RUN_STATE_CANCELLING", False, cfg_left, has_bg_task=True), "🔵 任务一")
         self.assertEqual(compose_title("任务一", "RUN_STATE_IDLE", True, cfg_left), "🟡 任务一")
+        self.assertEqual(compose_title("任务一", "RUN_STATE_IDLE", True, cfg_left, has_bg_task=True), "🟡🔵 任务一")
         self.assertEqual(compose_title("任务一", "RUN_STATE_IDLE", True, cfg_right), "任务一 🟡")
+        self.assertEqual(compose_title("任务一", "RUN_STATE_IDLE", True, cfg_right, has_bg_task=True), "🔵 任务一 🟡")
+        self.assertEqual(compose_title("任务一", "RUN_STATE_IDLE", False, cfg_left, has_bg_task=True), "🔵 任务一")
         self.assertEqual(compose_title("任务一", "RUN_STATE_IDLE", False, cfg_left), "任务一")
 
     def test_inspect_tail_interruption_variants(self) -> None:

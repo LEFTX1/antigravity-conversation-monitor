@@ -91,15 +91,19 @@ def _format_summary_text(snap: dict[str, Any]) -> str:
     convs = snap.get("conversations") or []
     running = [c for c in convs if c.get("runState") == "RUN_STATE_RUNNING"]
     interrupted = [c for c in convs if c.get("interrupted")]
+    tasks = [c for c in convs if c.get("hasBackgroundTask")]
     lines = [
         f"对话状态监控：运行中 {counts.get('running', 0)} 个，"
-        f"中断待恢复 {counts.get('interrupted', 0)} 个，"
+        f"中断/待发 {counts.get('interrupted', 0)} 个，"
+        f"后台任务 {counts.get('tasks', 0)} 个，"
         f"已置顶 {counts.get('pinned', 0)} 个，共 {len(convs)} 个对话。"
     ]
     if running:
         lines.append("正在运行的对话：" + "、".join(c.get("title", c.get("id", "")[:8]) for c in running[:8]))
     if interrupted:
-        lines.append("异常中断的对话：" + "、".join(c.get("title", c.get("id", "")[:8]) for c in interrupted[:8]))
+        lines.append("异常中断/待发的对话：" + "、".join(c.get("title", c.get("id", "")[:8]) for c in interrupted[:8]))
+    if tasks:
+        lines.append("存在后台任务的对话：" + "、".join(c.get("title", c.get("id", "")[:8]) for c in tasks[:8]))
     return "\n".join(lines)
 
 
@@ -127,7 +131,7 @@ def monitor_app_html() -> str:
 @mcp.tool(
     name="open_conversation_monitor",
     title="打开对话状态监控面板",
-    description="打开实时对话状态监控看板，显示运行中 🟢、中断/队列待发/草稿 🟡 与自动置顶状态。",
+    description="打开实时对话状态监控看板，显示运行中 🟢、中断/队列待发/草稿 🟡、后台任务 🔵 与自动置顶状态。",
     meta=PANE_META,
 )
 def open_conversation_monitor() -> types.CallToolResult:
@@ -139,7 +143,7 @@ def open_conversation_monitor() -> types.CallToolResult:
 @mcp.tool(
     name="get_monitor_snapshot",
     title="获取对话状态监控快照",
-    description="供界面轮询刷新所有对话的实时运行、中断、队列待发与置顶状态。",
+    description="供界面轮询刷新所有对话的实时运行、中断、队列待发、后台任务与置顶状态。",
     meta=APP_ONLY_META,
 )
 def get_monitor_snapshot() -> types.CallToolResult:
@@ -150,7 +154,7 @@ def get_monitor_snapshot() -> types.CallToolResult:
 @mcp.tool(
     name="sync_now",
     title="立即同步对话置顶与状态标识",
-    description="立即扫描全部对话并同步运行中置顶、🟢 运行标与 🟡 中断/待发标。",
+    description="立即扫描全部对话并同步运行中置顶、🟢 运行标、🟡 中断/待发标与 🔵 后台任务标。",
 )
 def sync_now() -> types.CallToolResult:
     """Trigger an immediate full reconciliation pass."""
@@ -160,13 +164,14 @@ def sync_now() -> types.CallToolResult:
 @mcp.tool(
     name="set_monitor_config",
     title="配置运行置顶与状态圆点标识",
-    description="开关自动置顶、运行中 🟢 标题标、中断/队列待发/草稿 🟡 标题标及 🟡 显示位置（left/right）。",
+    description="开关自动置顶、运行中 🟢 标题标、后台任务 🔵 标题标、中断/队列待发/草稿 🟡 标题标及 🟡 显示位置（left/right）。",
 )
 def set_monitor_config(
     auto_pin: bool | None = None,
     title_badge: bool | None = None,
     interrupted_badge: bool | None = None,
     interrupted_badge_pos: str | None = None,
+    task_badge: bool | None = None,
 ) -> types.CallToolResult:
     """Update plugin configuration and apply immediately."""
     monitor.update_config(
@@ -175,6 +180,7 @@ def set_monitor_config(
         title_badge=title_badge,
         interrupted_badge=interrupted_badge,
         interrupted_badge_pos=interrupted_badge_pos,
+        task_badge=task_badge,
     )
     return _tool_result(_refresh_snapshot(force_sync=False))
 
@@ -205,7 +211,7 @@ def toggle_pin(conversation_id: str, pinned: bool) -> types.CallToolResult:
 @mcp.tool(
     name="restore_all",
     title="还原插件自动置顶与状态圆点",
-    description="取消所有由本插件自动设置的置顶并清除标题上的 🟢/🟡 状态圆点。",
+    description="取消所有由本插件自动设置的置顶并清除标题上的 🟢/🔵/🟡 状态圆点。",
 )
 def restore_all() -> types.CallToolResult:
     """Restore all plugin-managed pins and strip all status badges."""

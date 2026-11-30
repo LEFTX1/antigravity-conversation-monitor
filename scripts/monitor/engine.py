@@ -38,6 +38,7 @@ from .rpc import (
     find_language_server_info,
     is_child_conversation,
     list_all_conversations,
+    list_background_tasks,
     rpc_conversation,
     stream_agent_state_snapshot,
 )
@@ -118,6 +119,7 @@ def _reconcile_title_patch(
     summary: str,
     run_state: str,
     is_interrupted: bool,
+    has_bg_task: bool,
     cfg: dict[str, Any],
     managed_titles: dict[str, Any],
 ) -> str | None:
@@ -128,7 +130,7 @@ def _reconcile_title_patch(
     if not base_title:
         return None
 
-    desired_title = compose_title(base_title, run_state, is_interrupted, cfg)
+    desired_title = compose_title(base_title, run_state, is_interrupted, cfg, has_bg_task=has_bg_task)
     if desired_title != base_title:
         if not existing_meta:
             managed_titles[cid] = {
@@ -200,12 +202,15 @@ def sync_all(
             convs = list_all_conversations(addr, csrf, page_size=50, max_pages=1)
             by_id = {c["id"]: c for c in convs if c.get("id")}
 
+        bg_tasks_by_cid = list_background_tasks(addr, csrf)
+
         tracked_ids = (
             managed_pins
             | set(managed_titles.keys())
             | set(active_runs.keys())
             | set(interrupted.keys())
             | set(pending_check.keys())
+            | set(bg_tasks_by_cid.keys())
         )
         if hint_cid:
             tracked_ids.add(hint_cid)
@@ -380,12 +385,14 @@ def sync_all(
                         dismissed.pop(cid, None)
 
             is_interrupted = cid in interrupted
+            has_bg_task = bool(bg_tasks_by_cid.get(cid))
             new_title = _reconcile_title_patch(
                 cid,
                 cur_title,
                 conv_state.get("summary") or "",
                 run_state,
                 is_interrupted,
+                has_bg_task,
                 cfg,
                 managed_titles,
             )
@@ -396,7 +403,10 @@ def sync_all(
                 try:
                     rpc_conversation("UpdateConversation", {"conversationId": cid, "annotations": patch}, addr, csrf)
                     changes += 1
-                    log_msg(resolved_dir, f"Updated {cid[:8]} ({run_state}, interrupted={is_interrupted}): {patch}")
+                    log_msg(
+                        resolved_dir,
+                        f"Updated {cid[:8]} ({run_state}, interrupted={is_interrupted}, task={has_bg_task}): {patch}",
+                    )
                 except Exception as exc:
                     log_msg(resolved_dir, f"Failed UpdateConversation {cid[:8]}: {exc}")
 
@@ -419,17 +429,19 @@ def get_snapshot(data_dir: str | None = None) -> dict[str, Any]:
             "error": "未检测到运行中的 Antigravity Language Server",
             "config": cfg,
             "conversations": [],
-            "counts": {"running": 0, "interrupted": 0, "idle": 0, "pinned": 0, "managedPins": 0},
+            "counts": {"running": 0, "interrupted": 0, "tasks": 0, "idle": 0, "pinned": 0, "managedPins": 0},
             "lastSyncAt": state.get("last_sync_at"),
         }
 
     convs = list_all_conversations(addr, csrf, page_size=50, max_pages=1)
+    bg_tasks_by_cid = list_background_tasks(addr, csrf)
     managed_pins = set(state["managed_pins"])
     interrupted_map = state.get("interrupted") or {}
     rows: list[dict[str, Any]] = []
     counts = {
         "running": 0,
         "interrupted": 0,
+        "tasks": 0,
         "idle": 0,
         "pinned": 0,
         "managedPins": len(managed_pins),
@@ -451,6 +463,11 @@ def get_snapshot(data_dir: str | None = None) -> dict[str, Any]:
 
         intr = interrupted_map.get(cid) if run_state not in RUNNING_STATES else None
         is_interrupted = bool(intr)
+        tasks = bg_tasks_by_cid.get(cid) or []
+        has_bg_task = bool(tasks)
+
+        if has_bg_task:
+            counts["tasks"] += 1
 
         if run_state in RUNNING_STATES:
             counts["running"] += 1
@@ -458,9 +475,11 @@ def get_snapshot(data_dir: str | None = None) -> dict[str, Any]:
         elif is_interrupted:
             counts["interrupted"] += 1
             rank = 1
+        elif has_bg_task:
+            rank = 2
         else:
             counts["idle"] += 1
-            rank = 2 if pinned else 3
+            rank = 3 if pinned else 4
 
         if pinned:
             counts["pinned"] += 1
@@ -476,6 +495,8 @@ def get_snapshot(data_dir: str | None = None) -> dict[str, Any]:
                 "interruptedReason": (intr or {}).get("reason", ""),
                 "interruptedDetail": (intr or {}).get("detail", ""),
                 "interruptedAt": (intr or {}).get("at", ""),
+                "hasBackgroundTask": has_bg_task,
+                "backgroundTasks": tasks,
                 "pinned": pinned,
                 "managedPin": cid in managed_pins,
                 "starred": bool(ann.get("starred", False)),
@@ -551,6 +572,7 @@ def update_config(
     title_badge: bool | None = None,
     interrupted_badge: bool | None = None,
     interrupted_badge_pos: str | None = None,
+    task_badge: bool | None = None,
 ) -> dict[str, Any]:
     """Persist configuration updates and immediately reconcile sidebar badges."""
     resolved_dir = get_data_dir(data_dir)
@@ -564,6 +586,8 @@ def update_config(
             state["config"]["interrupted_badge"] = bool(interrupted_badge)
         if interrupted_badge_pos in ("left", "right"):
             state["config"]["interrupted_badge_pos"] = interrupted_badge_pos
+        if task_badge is not None:
+            state["config"]["task_badge"] = bool(task_badge)
         save_state(resolved_dir, state)
     sync_all(resolved_dir)
     return load_state(resolved_dir)["config"]

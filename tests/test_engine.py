@@ -60,11 +60,13 @@ class TestEngineLifecycle(unittest.TestCase):
 
         self.app_storage_path = os.path.join(self.tmp_dir, "app_storage.json")
         self.queued_by_cid: dict[str, list[dict]] = {}
+        self.bg_tasks_by_cid: dict[str, list[dict]] = {}
 
         self._orig_find = engine_mod.find_language_server_info
         self._orig_rpc = engine_mod.rpc_conversation
         self._orig_list = engine_mod.list_all_conversations
         self._orig_stream = engine_mod.stream_agent_state_snapshot
+        self._orig_bg_tasks = engine_mod.list_background_tasks
         self._orig_roots = classifier_mod.APP_DATA_ROOTS
         self._orig_storage = classifier_mod.APP_STORAGE_PATHS
 
@@ -86,10 +88,14 @@ class TestEngineLifecycle(unittest.TestCase):
         def fake_stream(cid: str, addr: str | None = None, csrf: str | None = None, timeout: float = 2.0) -> dict:
             return {"pendingAgentMessagesUpdate": {"pendingAgentMessages": list(self.queued_by_cid.get(cid) or [])}}
 
+        def fake_bg_tasks(addr: str | None = None, csrf: str | None = None, timeout: float = 3.0) -> dict[str, list[dict]]:
+            return {k: list(v) for k, v in self.bg_tasks_by_cid.items() if v}
+
         engine_mod.find_language_server_info = fake_find
         engine_mod.rpc_conversation = fake_rpc
         engine_mod.list_all_conversations = fake_list
         engine_mod.stream_agent_state_snapshot = fake_stream
+        engine_mod.list_background_tasks = fake_bg_tasks
         classifier_mod.APP_DATA_ROOTS = (self.app_root,)
         classifier_mod.APP_STORAGE_PATHS = (self.app_storage_path,)
 
@@ -98,6 +104,7 @@ class TestEngineLifecycle(unittest.TestCase):
         engine_mod.rpc_conversation = self._orig_rpc
         engine_mod.list_all_conversations = self._orig_list
         engine_mod.stream_agent_state_snapshot = self._orig_stream
+        engine_mod.list_background_tasks = self._orig_bg_tasks
         classifier_mod.APP_DATA_ROOTS = self._orig_roots
         classifier_mod.APP_STORAGE_PATHS = self._orig_storage
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
@@ -279,6 +286,64 @@ class TestEngineLifecycle(unittest.TestCase):
             json.dump({"conversation-input-drafts": "{}"}, fp)
         engine_mod.sync_all(self.data_dir)
         self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "测试任务")
+
+    def test_background_task_blue_dot_lifecycle(self) -> None:
+        # 1. Idle conversation with running background task -> 🔵 added, NOT auto-pinned
+        self.bg_tasks_by_cid[self.cid] = [
+            {
+                "taskId": "bg-1",
+                "toolName": "run_command",
+                "summary": "Dev server",
+                "isDaemon": True,
+                "startTime": "2026-11-30T09:00:00Z",
+            }
+        ]
+        engine_mod.sync_all(self.data_dir)
+        self.assertFalse(self.conv_db[self.cid]["annotations"]["pinned"])
+        self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "🔵 测试任务")
+
+        snap = engine_mod.get_snapshot(self.data_dir)
+        self.assertEqual(snap["counts"]["tasks"], 1)
+        row = [r for r in snap["conversations"] if r["id"] == self.cid][0]
+        self.assertTrue(row["hasBackgroundTask"])
+        self.assertEqual(row["backgroundTasks"][0]["summary"], "Dev server")
+
+        # 2. Running conversation + background task -> 🟢🔵 and auto-pinned
+        self.conv_db[self.cid]["state"]["runState"] = "RUN_STATE_RUNNING"
+        engine_mod.sync_all(self.data_dir, hint_cid=self.cid, hint_mode="running", fast_only=True)
+        self.assertTrue(self.conv_db[self.cid]["annotations"]["pinned"])
+        self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "🟢🔵 测试任务")
+
+        # 3. Interrupted with quota error while task still alive -> 🟡🔵, then 🔵 标题 🟡 when right
+        self.conv_db[self.cid]["state"]["runState"] = "RUN_STATE_IDLE"
+        engine_mod.sync_all(
+            self.data_dir,
+            hint_cid=self.cid,
+            hint_mode="stopping",
+            fast_only=True,
+            stop_info={"termination_reason": "ERROR", "error": "HTTP 429 quota"},
+        )
+        self.assertFalse(self.conv_db[self.cid]["annotations"]["pinned"])
+        self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "🟡🔵 测试任务")
+
+        engine_mod.update_config(self.data_dir, interrupted_badge_pos="right")
+        self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "🔵 测试任务 🟡")
+
+        # 4. Toggling task_badge hides/shows 🔵
+        engine_mod.update_config(self.data_dir, task_badge=False)
+        self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "测试任务 🟡")
+        engine_mod.update_config(self.data_dir, task_badge=True)
+        self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "🔵 测试任务 🟡")
+
+        # 5. Background task finishes & interruption cleared -> clean title restored
+        self.bg_tasks_by_cid.clear()
+        engine_mod.clear_interrupted(self.data_dir, self.cid)
+        engine_mod.sync_all(self.data_dir)
+        self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "测试任务")
+        snap_after = engine_mod.get_snapshot(self.data_dir)
+        self.assertEqual(snap_after["counts"]["tasks"], 0)
+        row_after = [r for r in snap_after["conversations"] if r["id"] == self.cid][0]
+        self.assertFalse(row_after["hasBackgroundTask"])
 
 
 if __name__ == "__main__":
