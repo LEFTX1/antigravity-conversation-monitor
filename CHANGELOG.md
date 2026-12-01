@@ -2,6 +2,11 @@
 
 All notable changes to `antigravity-conversation-monitor` are documented in this file.
 
+## [2.1.2] - 2026-12-02
+
+### Fixed
+- **更新弹窗 Markdown 渲染与完整日志展示**：将 `.cm-upd-notes` 由 `<pre>` 升级为结构化 Markdown 渲染器（分区徽标、嵌套列表、加粗、`<code>` 软换行与安全外链），优化 `extract_changelog_section` 按行完整截断并在手动「检查更新」时刷新缓存，同时隐藏命令栏底部粗横向滚动条。
+
 ## [2.1.1] - 2026-12-01
 
 ### Fixed

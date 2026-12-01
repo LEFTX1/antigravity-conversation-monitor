@@ -251,8 +251,42 @@ def extract_changelog_section(changelog_text: str, target_version: str = "") -> 
             break
     if not picked and blocks:
         picked = blocks[0][1]
-    cleaned = [ln.rstrip() for ln in picked if ln.strip()]
-    return "\n".join(cleaned[:10])[:560].rstrip()
+
+    trimmed: list[str] = []
+    prev_blank = True
+    for raw in picked:
+        ln = raw.rstrip()
+        if not ln.strip():
+            if not prev_blank:
+                trimmed.append("")
+            prev_blank = True
+        else:
+            trimmed.append(ln)
+            prev_blank = False
+    while trimmed and not trimmed[-1]:
+        trimmed.pop()
+
+    max_lines = 40
+    max_chars = 2400
+    out_lines: list[str] = []
+    total_chars = 0
+    truncated = False
+    for ln in trimmed:
+        if len(out_lines) >= max_lines:
+            truncated = True
+            break
+        add_len = len(ln) + (1 if out_lines else 0)
+        if total_chars + add_len > max_chars:
+            if not out_lines:
+                out_lines.append(ln[: max_chars - 1].rstrip() + "…")
+            truncated = True
+            break
+        out_lines.append(ln)
+        total_chars += add_len
+
+    if truncated and out_lines and not out_lines[-1].endswith("…"):
+        out_lines.append("- …")
+    return "\n".join(out_lines).rstrip()
 
 
 def _default_fetch_text(url: str, timeout_sec: float) -> str:
@@ -356,6 +390,7 @@ def check_plugin_update(
         and cached.get("current_version") == local_ver
         and cached_at > 0
         and (now - cached_at) < CACHE_TTL_SEC
+        and (not cached.get("release_notes") or cached.get("changelog_v") == 2)
         and not (effective_boot and effective_boot != local_ver)
     ):
         out = dict(cached)
@@ -400,7 +435,7 @@ def check_plugin_update(
         has_update = is_newer_version(remote_ver, effective_local)
 
         notes = str(cached.get("release_notes") or "") if cached.get("latest_version") == remote_ver else ""
-        if has_update or (force and not notes):
+        if has_update or force or not notes or cached.get("changelog_v") != 2:
             try:
                 ch_raw = fetcher(
                     f"https://raw.githubusercontent.com/{slug}/{DEFAULT_BRANCH}/CHANGELOG.md{bust}",
@@ -422,6 +457,7 @@ def check_plugin_update(
             "repo_url": repo_url,
             "release_url": release_url,
             "release_notes": notes,
+            "changelog_v": 2,
             "install_mode": "git" if is_git else "zip",
             "commands": cmds,
             "from_cache": False,
@@ -637,6 +673,7 @@ def apply_plugin_update(
             "repo_url": repo_url,
             "release_url": f"{repo_url}/releases",
             "release_notes": notes,
+            "changelog_v": 2,
             "install_mode": "git" if os.path.isdir(os.path.join(plugin_root, ".git")) else "zip",
             "commands": cmds,
             "error": "",

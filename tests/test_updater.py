@@ -112,6 +112,29 @@ class TestMonitorUpdater(unittest.TestCase):
         self.assertEqual(stale["current_version"], "2.1.0")
         self.assertEqual(stale["pending_restart_version"], "2.2.0")
 
+    def test_extract_changelog_and_ui_markdown_renderer(self) -> None:
+        long_changelog = "\n".join(
+            [
+                "## [2.1.1] - 2026-12-01",
+                "",
+                "### Fixed",
+                "- **更新后自动热重载**：" + ("说明" * 160),
+                "- **完整末尾条目**：保留 `RefreshMcpServers` 说明。",
+            ]
+        )
+        notes = updater.extract_changelog_section(long_changelog, "2.1.1")
+        self.assertIn("### Fixed", notes)
+        self.assertTrue(notes.endswith("说明。"))
+
+        ui_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui", "app.html"
+        )
+        with open(ui_path, encoding="utf-8") as fp:
+            html = fp.read()
+        self.assertNotIn('<pre class="cm-upd-notes">', html)
+        self.assertIn('<div class="cm-upd-notes">', html)
+        self.assertIn("renderReleaseNotesHtml", html)
+
 
 if __name__ == "__main__":
     unittest.main()
