@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "antigravity-conversation-monitor"
-version = "2.0.0"
+version = "2.1.0"
 description = "Google Antigravity conversation status monitor plugin (MCP App): auto-pin running chats with 🟢 and mark quota/network interruptions with 🟡."
 readme = "README.md"
 license = { text = "MIT" }

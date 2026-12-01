@@ -26,7 +26,7 @@ try {
     New-Item -ItemType Directory -Force -Path $TargetDir | Out-Null
 
     # Copy plugin manifests & docs while preserving existing local data/
-    $Files = @("plugin.json", "README.md", "LICENSE", "requirements.txt", "pyproject.toml", "mcp_config.json", "hooks.json")
+    $Files = @("plugin.json", "README.md", "CHANGELOG.md", "LICENSE", "requirements.txt", "pyproject.toml", "mcp_config.json", "hooks.json")
     foreach ($f in $Files) {
         $srcFile = Join-Path $SourceRoot $f
         if (Test-Path $srcFile) {

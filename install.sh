@@ -32,7 +32,7 @@ fi
 
 mkdir -p "${TARGET_DIR}"
 
-for f in plugin.json README.md LICENSE requirements.txt pyproject.toml mcp_config.json hooks.json; do
+for f in plugin.json README.md CHANGELOG.md LICENSE requirements.txt pyproject.toml mcp_config.json hooks.json; do
   if [ -f "${SRC_DIR}/${f}" ]; then
     cp -f "${SRC_DIR}/${f}" "${TARGET_DIR}/${f}"
   fi

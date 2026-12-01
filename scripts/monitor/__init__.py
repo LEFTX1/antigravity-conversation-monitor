@@ -11,9 +11,12 @@ from .engine import (
     sync_all,
     update_config,
 )
+from .updater import apply_plugin_update, check_plugin_update
 
 __all__ = [
     "DEFAULT_CONFIG",
+    "apply_plugin_update",
+    "check_plugin_update",
     "classify_interruption",
     "clear_interrupted",
     "compose_title",
