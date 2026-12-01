@@ -19,6 +19,7 @@ from .config import PLUGIN_ROOT, log_msg
 
 DEFAULT_REPO_SLUG = "LEFTX1/antigravity-conversation-monitor"
 DEFAULT_BRANCH = "main"
+MCP_SERVER_NAME = "conversation-monitor_status"
 UPDATE_CACHE_FILENAME = "update_check.json"
 CACHE_TTL_SEC = 6 * 3600
 
@@ -89,6 +90,139 @@ def read_local_manifest(plugin_root: str = PLUGIN_ROOT) -> dict[str, Any]:
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
+
+
+BOOT_VERSION = str(read_local_manifest(PLUGIN_ROOT).get("version") or "").strip()
+
+
+def _pid_alive(pid: Any) -> bool:
+    try:
+        pid_int = int(pid)
+        if pid_int <= 0:
+            return False
+    except (TypeError, ValueError):
+        return False
+
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            k32 = ctypes.windll.kernel32
+            handle = k32.OpenProcess(0x1000, False, pid_int)
+            if not handle:
+                return ctypes.GetLastError() == 5
+            code = ctypes.c_ulong()
+            ok = k32.GetExitCodeProcess(handle, ctypes.byref(code))
+            k32.CloseHandle(handle)
+            return bool(ok and code.value == 259)
+        except Exception:
+            return True
+
+    try:
+        os.kill(pid_int, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _discover_ls_endpoint(data_dir: str | None = None) -> tuple[str | None, str | None]:
+    """Locate a reachable Antigravity Language Server (addr, csrf) without external deps."""
+    candidates: list[tuple[str, str]] = []
+    env_addr = str(os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "").strip().replace("localhost:", "127.0.0.1:")
+    env_csrf = str(os.environ.get("ANTIGRAVITY_CSRF_TOKEN") or "").strip()
+    if env_addr and env_csrf:
+        candidates.append((env_addr, env_csrf))
+
+    if data_dir:
+        hint_path = os.path.join(data_dir, "ls_endpoint.json")
+        if os.path.isfile(hint_path):
+            try:
+                with open(hint_path, encoding="utf-8") as fp:
+                    hint = json.load(fp)
+                h_addr = str(hint.get("addr") or "").strip().replace("localhost:", "127.0.0.1:")
+                h_csrf = str(hint.get("csrf") or "").strip()
+                if h_addr and h_csrf:
+                    candidates.append((h_addr, h_csrf))
+            except Exception:
+                pass
+
+    home = os.path.expanduser("~")
+    daemon_files: list[tuple[float, str]] = []
+    for sub in ("antigravity", "antigravity-ide"):
+        ddir = os.path.join(home, ".gemini", sub, "daemon")
+        if not os.path.isdir(ddir):
+            continue
+        try:
+            for name in os.listdir(ddir):
+                if name.endswith(".json"):
+                    fp = os.path.join(ddir, name)
+                    try:
+                        daemon_files.append((os.path.getmtime(fp), fp))
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+
+    daemon_files.sort(reverse=True)
+    for _, fp in daemon_files[:12]:
+        try:
+            with open(fp, encoding="utf-8") as f:
+                info = json.load(f)
+            port, csrf = info.get("httpPort"), info.get("csrfToken")
+            if port and csrf and _pid_alive(info.get("pid")):
+                candidates.append((f"127.0.0.1:{port}", str(csrf)))
+        except Exception:
+            continue
+
+    seen: set[tuple[str, str]] = set()
+    for addr, csrf in candidates:
+        if (addr, csrf) in seen:
+            continue
+        seen.add((addr, csrf))
+        try:
+            req = urllib.request.Request(f"http://{addr}/healthz", method="GET")
+            with urllib.request.urlopen(req, timeout=0.6) as resp:
+                if resp.status == 200:
+                    return addr, csrf
+        except Exception:
+            continue
+    return None, None
+
+
+def schedule_mcp_server_refresh(
+    server_name: str = MCP_SERVER_NAME,
+    data_dir: str | None = None,
+    delay_sec: float = 0.6,
+) -> bool:
+    """Spawn a detached helper that asks Antigravity LS to restart this MCP server after RPC reply."""
+    addr, csrf = _discover_ls_endpoint(data_dir)
+    if not addr or not csrf:
+        return False
+
+    script = (
+        "import json,sys,time,urllib.request;"
+        "time.sleep(max(0.1,float(sys.argv[1])));"
+        "req=urllib.request.Request("
+        "f'http://{sys.argv[2]}/exa.language_server_pb.LanguageServerService/RefreshMcpServers',"
+        "data=json.dumps({'serverName':sys.argv[4]}).encode('utf-8'),"
+        "headers={'Content-Type':'application/json','x-codeium-csrf-token':sys.argv[3]});"
+        "urllib.request.urlopen(req,timeout=5).read()"
+    )
+    try:
+        import sys
+
+        subprocess.Popen(
+            [sys.executable, "-c", script, f"{delay_sec:.2f}", addr, csrf, server_name],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            start_new_session=(os.name != "nt"),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return True
+    except Exception:
+        return False
 
 
 def extract_changelog_section(changelog_text: str, target_version: str = "") -> str:
@@ -186,10 +320,16 @@ def check_plugin_update(
     timeout_sec: float = 5.0,
     plugin_root: str = PLUGIN_ROOT,
     fetch_text: Callable[[str, float], str] | None = None,
+    boot_version: str | None = None,
 ) -> dict[str, Any]:
     """Check remote plugin.json on GitHub with 6h local disk cache."""
     manifest = read_local_manifest(plugin_root)
     local_ver = str(manifest.get("version") or "0.0.0").strip()
+    effective_boot = (
+        boot_version
+        if boot_version is not None
+        else (BOOT_VERSION if os.path.abspath(plugin_root) == os.path.abspath(PLUGIN_ROOT) else None)
+    )
     slug = extract_github_slug(manifest.get("repository"), str(manifest.get("homepage") or ""), DEFAULT_REPO_SLUG)
     repo_url = f"https://github.com/{slug}"
     release_url = f"{repo_url}/releases"
@@ -198,9 +338,16 @@ def check_plugin_update(
 
     cached = _read_cache(data_dir)
     now = time.time()
+    cur_pid = os.getpid()
+    applied_pid = int(cached.get("applied_by_pid") or 0)
     pending_ver = str(cached.get("pending_restart_version") or "").strip()
-    if pending_ver and not is_newer_version(pending_ver, local_ver):
-        pending_ver = ""
+    if pending_ver:
+        if applied_pid and applied_pid != cur_pid:
+            pending_ver = ""
+        elif not applied_pid and not is_newer_version(pending_ver, local_ver):
+            pending_ver = ""
+    if effective_boot and local_ver and effective_boot != local_ver:
+        pending_ver = local_ver
 
     cached_at = float(cached.get("checked_at_ms") or 0) / 1000.0
     if (
@@ -209,17 +356,23 @@ def check_plugin_update(
         and cached.get("current_version") == local_ver
         and cached_at > 0
         and (now - cached_at) < CACHE_TTL_SEC
+        and not (effective_boot and effective_boot != local_ver)
     ):
         out = dict(cached)
         out["from_cache"] = True
         out["install_mode"] = "git" if is_git else "zip"
         out["commands"] = cmds
+        if not pending_ver and out.get("restart_required"):
+            out["restart_required"] = False
+            out["pending_restart_version"] = ""
+            out.pop("applied_by_pid", None)
+            _write_cache(data_dir, out)
         return out
 
     if pending_ver and not force:
         return {
             "ok": True,
-            "current_version": local_ver,
+            "current_version": effective_boot or local_ver,
             "latest_version": pending_ver,
             "has_update": False,
             "restart_required": True,
@@ -264,6 +417,7 @@ def check_plugin_update(
             "has_update": has_update,
             "restart_required": bool(pending_ver and not has_update),
             "pending_restart_version": pending_ver if not has_update else "",
+            "applied_by_pid": cur_pid if (pending_ver and not has_update and applied_pid == cur_pid) else 0,
             "checked_at_ms": int(now * 1000),
             "repo_url": repo_url,
             "release_url": release_url,
@@ -373,6 +527,8 @@ def apply_plugin_update(
     plugin_root: str = PLUGIN_ROOT,
     download_file: Callable[[str, str, float], None] | None = None,
     fetch_text: Callable[[str, float], str] | None = None,
+    auto_refresh: bool = True,
+    refresh_fn: Callable[[str, str | None], bool] | None = None,
 ) -> dict[str, Any]:
     """Apply update via git pull (for git clones) or safe zip replacement preserving data/."""
     manifest = read_local_manifest(plugin_root)
@@ -459,6 +615,14 @@ def apply_plugin_update(
             pass
 
     now_ms = int(time.time() * 1000)
+    cur_pid = os.getpid()
+    auto_reloaded = False
+    if auto_refresh:
+        if refresh_fn is not None:
+            auto_reloaded = bool(refresh_fn(MCP_SERVER_NAME, data_dir))
+        elif download_file is None and os.path.abspath(plugin_root) == os.path.abspath(PLUGIN_ROOT):
+            auto_reloaded = schedule_mcp_server_refresh(MCP_SERVER_NAME, data_dir=data_dir)
+
     _write_cache(
         data_dir,
         {
@@ -468,6 +632,7 @@ def apply_plugin_update(
             "has_update": False,
             "restart_required": True,
             "pending_restart_version": new_ver,
+            "applied_by_pid": cur_pid,
             "checked_at_ms": now_ms,
             "repo_url": repo_url,
             "release_url": f"{repo_url}/releases",
@@ -476,6 +641,11 @@ def apply_plugin_update(
             "commands": cmds,
             "error": "",
         },
+    )
+    msg = (
+        f"已更新至 v{new_ver}（本地配置与状态已保留），已自动触发后台 MCP 服务重载；请关闭并重开本面板使用新版。"
+        if auto_reloaded
+        else f"已更新至 v{new_ver}（本地配置与状态已保留），请在 Customizations 中重载插件或重启客户端生效。"
     )
     return {
         "ok": True,
@@ -486,10 +656,11 @@ def apply_plugin_update(
         "has_update": False,
         "restart_required": True,
         "pending_restart_version": new_ver,
+        "auto_reloaded": auto_reloaded,
         "repo_url": repo_url,
         "release_url": f"{repo_url}/releases",
         "release_notes": notes,
         "commands": cmds,
-        "message": f"已更新至 v{new_ver}（本地配置与状态已保留），请在 Customizations 中重载插件或重启客户端生效。",
+        "message": msg,
         "error": "",
     }

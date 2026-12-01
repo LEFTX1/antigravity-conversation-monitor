@@ -75,8 +75,14 @@ class TestMonitorUpdater(unittest.TestCase):
                 zf.writestr("repo-main/scripts/mcp_server.py", "# updated\n")
                 zf.writestr("repo-main/ui/app.html", "<html>updated</html>")
 
-        res = updater.apply_plugin_update(self.data_dir, plugin_root=self.plugin_dir, download_file=fake_download)
+        res = updater.apply_plugin_update(
+            self.data_dir,
+            plugin_root=self.plugin_dir,
+            download_file=fake_download,
+            refresh_fn=lambda name, _d: name == updater.MCP_SERVER_NAME,
+        )
         self.assertTrue(res["ok"])
+        self.assertTrue(res["auto_reloaded"])
         self.assertEqual(res["updated_version"], "2.2.0")
         with open(os.path.join(plugin_data, "state.json"), encoding="utf-8") as fp:
             self.assertEqual(fp.read(), '{"pinned":["abc"]}')
@@ -84,6 +90,27 @@ class TestMonitorUpdater(unittest.TestCase):
         after = updater.check_plugin_update(self.data_dir, plugin_root=self.plugin_dir)
         self.assertFalse(after["has_update"])
         self.assertTrue(after["restart_required"])
+
+        # Simulate a restarted MCP server process (different PID) reading the same cache
+        cache_path = os.path.join(self.data_dir, updater.UPDATE_CACHE_FILENAME)
+        with open(cache_path, encoding="utf-8") as fp:
+            cached = json.load(fp)
+        cached["applied_by_pid"] = os.getpid() + 99999
+        with open(cache_path, "w", encoding="utf-8") as fp:
+            json.dump(cached, fp)
+
+        restarted = updater.check_plugin_update(self.data_dir, plugin_root=self.plugin_dir)
+        self.assertFalse(restarted["restart_required"])
+
+        # External on-disk update while server boot version is older must flag restart_required
+        stale = updater.check_plugin_update(
+            self.data_dir,
+            plugin_root=self.plugin_dir,
+            boot_version="2.1.0",
+        )
+        self.assertTrue(stale["restart_required"])
+        self.assertEqual(stale["current_version"], "2.1.0")
+        self.assertEqual(stale["pending_restart_version"], "2.2.0")
 
 
 if __name__ == "__main__":

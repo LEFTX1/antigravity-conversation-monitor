@@ -64,6 +64,7 @@ class _SnapshotCache:
 
 
 DATA_DIR = monitor.get_data_dir()
+SERVER_VERSION = str(monitor.updater.BOOT_VERSION or monitor.updater.read_local_manifest(PLUGIN_ROOT).get("version") or "").strip()
 mcp = FastMCP("conversation-monitor")
 _SNAPSHOT_CACHE = _SnapshotCache()
 _REFRESH_EVENT = threading.Event()
@@ -73,6 +74,8 @@ def _refresh_snapshot(force_sync: bool = False) -> dict[str, Any]:
     if force_sync:
         monitor.sync_all(DATA_DIR)
     snap = monitor.get_snapshot(DATA_DIR)
+    if SERVER_VERSION:
+        snap["server_version"] = SERVER_VERSION
     _SNAPSHOT_CACHE.set(snap)
     return snap
 
