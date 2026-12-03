@@ -18,22 +18,56 @@
 
 ---
 
+## 界面预览 · Visual Preview
+
+<p align="center">
+  <img src="docs/preview-sidebar-badges.png" alt="Antigravity Left Sidebar Status Badges Overview" width="100%" />
+</p>
+<p align="center">
+  <sub><strong>左侧栏实时状态标识（🟢 运行中置顶 · 🔵 后台任务 · 🟡 额度/网络中断与队列待发）</strong></sub>
+</p>
+
+<p align="center">
+  <img src="docs/preview-panel.png" alt="Conversation Monitor Interactive MCP App Panel" width="100%" />
+</p>
+<p align="center">
+  <sub><strong>交互式控制面板：状态统计筛选 · 单项开关 · 🟡 左/右位置切换 · 一键清除与全量还原</strong></sub>
+</p>
+
+---
+
 ## 一键安装 / One-Line Install
 
-### Antigravity CLI (`agy`)
+### 方式一（推荐）：一句话让 AI 自动安装 · One-Prompt AI Install
+
+> 打开 **Google Antigravity**（或 Claude Code / Gemini CLI / Cursor）对话框，**直接把下面这句话发给 AI**，无需手动敲任何终端命令，AI 会自动帮你拉取仓库、安装依赖并重载打开控制面板：
+
+```text
+请帮我安装 Google Antigravity 插件 https://github.com/LEFTX1/antigravity-conversation-monitor ，装完后重载插件并帮我打开「对话状态监控」面板。
+```
+
+**English Prompt:**
+
+```text
+Please install the Google Antigravity plugin from https://github.com/LEFTX1/antigravity-conversation-monitor, reload it, and open the Conversation Monitor panel.
+```
+
+### 方式二：命令行安装 / CLI Install
+
+#### Antigravity CLI (`agy`)
 
 ```bash
 agy plugin install https://github.com/LEFTX1/antigravity-conversation-monitor
 python -m pip install mcp
 ```
 
-### Windows (PowerShell)
+#### Windows (PowerShell)
 
 ```powershell
 irm https://raw.githubusercontent.com/LEFTX1/antigravity-conversation-monitor/main/install.ps1 | iex
 ```
 
-### macOS / Linux (Bash)
+#### macOS / Linux (Bash)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/LEFTX1/antigravity-conversation-monitor/main/install.sh | bash
