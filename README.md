@@ -20,18 +20,27 @@
 
 ## 界面预览 · Visual Preview
 
+> 以下截图均使用脱敏示例数据生成，展示真实状态圆点标识、英文标题自动汉化与控制面板交互效果。
+
 <p align="center">
-  <img src="docs/preview-sidebar-badges.png" alt="Antigravity Left Sidebar Status Badges Overview" width="100%" />
+  <img src="docs/preview-sidebar-badges.png" alt="Antigravity Left Sidebar Status Badges and Auto Translate Preview" width="100%" />
 </p>
 <p align="center">
-  <sub><strong>左侧栏实时状态标识（🟢 运行中置顶 · 🔵 后台任务 · 🟡 额度/网络中断与队列待发）</strong></sub>
+  <sub><strong>左侧栏状态标识与自动汉化（🟢 运行中置顶 · 🔵 后台任务 · 🟡 中断/队列待发 · 英文标题剥离圆点自动译为中文）</strong></sub>
 </p>
 
 <p align="center">
-  <img src="docs/preview-panel.png" alt="Conversation Monitor Interactive MCP App Panel" width="100%" />
+  <img src="docs/preview-panel.png" alt="Conversation Monitor v2.2.0 Interactive MCP App Panel" width="100%" />
 </p>
 <p align="center">
-  <sub><strong>交互式控制面板：状态统计筛选 · 单项开关 · 🟡 左/右位置切换 · 一键清除与全量还原</strong></sub>
+  <sub><strong>v2.2.0 交互式看板：状态 KPI 卡片 · 策略状态胶囊（含自动汉化）· 展开明细筛选与快捷置顶/清除</strong></sub>
+</p>
+
+<p align="center">
+  <img src="docs/preview-settings-update.png" alt="Conversation Monitor Settings Popover and Built-in GitHub Updater" width="100%" />
+</p>
+<p align="center">
+  <sub><strong>设置面板与内置检查更新：英文标题自动汉化开关 · 一键汉化全部 · GitHub NEW 徽标与 Markdown 更新日志</strong></sub>
 </p>
 
 ---
