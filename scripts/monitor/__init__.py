@@ -9,8 +9,10 @@ from .engine import (
     run_hook,
     set_manual_pin,
     sync_all,
+    translate_all_titles,
     update_config,
 )
+from .translator import has_cjk, needs_translation
 from .updater import apply_plugin_update, check_plugin_update
 
 __all__ = [
@@ -22,13 +24,16 @@ __all__ = [
     "compose_title",
     "get_data_dir",
     "get_snapshot",
+    "has_cjk",
     "inspect_tail_interruption",
     "load_state",
     "log_msg",
+    "needs_translation",
     "restore_all_managed",
     "run_hook",
     "set_manual_pin",
     "strip_status_badges",
     "sync_all",
+    "translate_all_titles",
     "update_config",
 ]

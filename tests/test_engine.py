@@ -234,11 +234,13 @@ class TestEngineLifecycle(unittest.TestCase):
         )
         self.assertEqual(self.conv_db[self.cid]["annotations"]["title"], "测试任务")
 
-    def test_untitled_conversation_restores_to_empty(self) -> None:
+    def test_untitled_conversation_preserves_clean_title_never_wipes_to_empty(self) -> None:
         self.conv_db[self.untitled_cid]["state"]["runState"] = "RUN_STATE_RUNNING"
         engine_mod.sync_all(self.data_dir)
         self.assertEqual(self.conv_db[self.untitled_cid]["annotations"]["title"], "🟢 自动摘要标题")
 
+        # Simulate summary disappearing (e.g. /compact or restart) before stopping
+        self.conv_db[self.untitled_cid]["state"]["summary"] = ""
         self.conv_db[self.untitled_cid]["state"]["runState"] = "RUN_STATE_IDLE"
         engine_mod.sync_all(
             self.data_dir,
@@ -250,7 +252,56 @@ class TestEngineLifecycle(unittest.TestCase):
         self.assertEqual(self.conv_db[self.untitled_cid]["annotations"]["title"], "🟡 自动摘要标题")
 
         engine_mod.restore_all_managed(self.data_dir)
-        self.assertEqual(self.conv_db[self.untitled_cid]["annotations"]["title"], "")
+        self.assertEqual(self.conv_db[self.untitled_cid]["annotations"]["title"], "自动摘要标题")
+
+    def test_auto_translate_strips_badges_and_preserves_state(self) -> None:
+        en_cid = "33333333-2222-3333-4444-555555555555"
+        self.conv_db[en_cid] = {
+            "id": en_cid,
+            "metadata": {"createTime": "2026-11-29T09:00:00Z", "rootConversationId": en_cid},
+            "annotations": {"title": "Fix Login Bug", "pinned": False},
+            "state": {"runState": "RUN_STATE_RUNNING", "summary": "Fix Login Bug", "updateTime": "2026-11-29T09:00:00Z"},
+        }
+
+        orig_tr = engine_mod.translate_clean_titles
+        try:
+            def fake_tr(titles, data_dir, allow_network=True, timeout=5.0, max_batch=10, translate_fn=None):
+                mapping = {"Fix Login Bug": "修复登录 Bug", "Add Dark Mode": "添加深色模式"}
+                return {t: mapping[t] for t in titles if t in mapping}
+
+            engine_mod.translate_clean_titles = fake_tr
+
+            # 1. Running English title -> translated & badged with 🟢
+            engine_mod.sync_all(self.data_dir)
+            self.assertEqual(self.conv_db[en_cid]["annotations"]["title"], "🟢 修复登录 Bug")
+            self.assertTrue(self.conv_db[en_cid]["annotations"]["pinned"])
+
+            # 2. Stopping -> retains clean Chinese title (never wiped)
+            self.conv_db[en_cid]["state"]["runState"] = "RUN_STATE_IDLE"
+            self.conv_db[en_cid]["state"]["summary"] = ""
+            engine_mod.sync_all(self.data_dir)
+            self.assertEqual(self.conv_db[en_cid]["annotations"]["title"], "修复登录 Bug")
+
+            # 3. Disabling auto_translate leaves new English titles untouched
+            en_cid2 = "44444444-2222-3333-4444-555555555555"
+            self.conv_db[en_cid2] = {
+                "id": en_cid2,
+                "metadata": {"createTime": "2026-11-29T09:05:00Z", "rootConversationId": en_cid2},
+                "annotations": {"title": "Add Dark Mode", "pinned": True},
+                "state": {"runState": "RUN_STATE_IDLE", "summary": "Add Dark Mode", "updateTime": "2026-11-29T09:05:00Z"},
+            }
+            engine_mod.update_config(self.data_dir, auto_translate=False)
+            self.assertEqual(self.conv_db[en_cid2]["annotations"]["title"], "Add Dark Mode")
+
+            # 4. Manual translate_all_titles translates English chats & preserves 🔵/pinned
+            self.bg_tasks_by_cid[en_cid2] = [{"taskId": "t1", "toolName": "run_command", "summary": "build", "isDaemon": False}]
+            res = engine_mod.translate_all_titles(self.data_dir)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["translated"], 1)
+            self.assertEqual(self.conv_db[en_cid2]["annotations"]["title"], "🔵 添加深色模式")
+            self.assertTrue(self.conv_db[en_cid2]["annotations"]["pinned"])
+        finally:
+            engine_mod.translate_clean_titles = orig_tr
 
     def test_legacy_config_migration_drops_removed_keys(self) -> None:
         legacy_state = {

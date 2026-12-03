@@ -4,9 +4,9 @@
 
 # Antigravity 对话状态监控 (`conversation-monitor`)
 
-**轻量、专注的 Google Antigravity 对话运行与异常中断状态监控插件（MCP App）**
+**轻量、专注的 Google Antigravity 对话运行、异常中断监控与英文标题自动汉化插件（MCP App）**
 
-**Lightweight status monitor for Google Antigravity: auto-pins running chats with `🟢`, marks running background tasks with `🔵`, and marks quota/network interruptions, queued messages & drafts with `🟡` (auto-clears on resume).**
+**Lightweight status monitor & title translator for Google Antigravity: auto-pins running chats with `🟢`, marks running background tasks with `🔵`, marks quota/network interruptions, queued messages & drafts with `🟡`, and auto-translates English titles to Chinese (preserving all badges).**
 
 [![Antigravity Plugin](https://img.shields.io/badge/Google_Antigravity-Plugin-10b981?style=flat-square&logo=google&logoColor=white)](https://github.com/LEFTX1/antigravity-conversation-monitor)
 [![MCP App](https://img.shields.io/badge/MCP-App_%26_Server-38bdf8?style=flat-square)](https://modelcontextprotocol.io)
@@ -85,6 +85,8 @@ curl -fsSL https://raw.githubusercontent.com/LEFTX1/antigravity-conversation-mon
   > **说明**：当前版本 Antigravity 默认关闭 `enable-input-draft-persistence` 实验开关，未发送的输入框内容仅保存在前端渲染进程内存中，不会落盘或通过 RPC 暴露；一旦客户端开启草稿持久化落盘，本插件即可同步识别并标 `🟡`。
 - **支持左侧 / 右侧自由切换**：可在交互面板或通过 MCP 工具将 `🟡` 位置切换为左侧（`🟡 标题`，默认）或右侧（`标题 🟡`），立即同步至左侧栏。
 - **重新运行自动消失**：中断的对话一旦重新开始运行，`🟡` 会立即自动移除并切换为 `🟢`（正常结束后恢复干净标题）；也支持手动一键清除单个或全部 `🟡`。
+- **英文标题自动汉化（内置合入，彻底解决冲突与 `Untitled Conversation`）**：在后台同步与手工触发时，先安全剥离 `🟢`/`🔵`/`🟡` 再将纯英文标题译为自然简体中文（带本地缓存、专有名词规整、失败退避及旧版缓存自动迁移），写回时保留对应状态标；彻底避免写空标题导致的 `Untitled Conversation` 丢失问题。
+- **极简交互看板 + 默认收起抽屉**：提供亮/暗色自适应的 MCP App 仪表盘（运行中 / 后台任务 / 中断待发 / 已置顶 KPI 卡片），默认收起明细列表，支持按状态筛选、搜索、手动置顶与面板内一键汉化/检查更新。
 - **零冗余、极简专注**：无任何 Token/上下文全量扫描、无桌面弹窗打扰；彻底忽略子代理（Subagent）会话与用户主动取消（`USER_CANCELED` / `RUN_STATE_CANCELLING`）。
 
 ---
@@ -112,10 +114,11 @@ stateDiagram-v2
 | 工具名 | 说明 |
 | :--- | :--- |
 | `open_conversation_monitor` | 打开「对话状态监控」交互式面板（支持右侧辅助栏与全局视图） |
-| `sync_now` | 立即扫描并同步全部对话的置顶、`🟢` 运行标、`🔵` 后台任务标与 `🟡` 中断标 |
-| `set_monitor_config` | 配置 `auto_pin`、`unpin_after_view`、`title_badge`、`task_badge`、`interrupted_badge` 及 `interrupted_badge_pos`（`left` / `right`） |
+| `sync_now` | 立即扫描并同步全部对话的置顶、`🟢` 运行标、`🔵` 后台任务标、`🟡` 中断标与英文标题汉化 |
+| `translate_titles` | 扫描全部对话，将英文标题翻译为简体中文（自动保留 `🟢`/`🔵`/`🟡` 状态标） |
+| `set_monitor_config` | 配置 `auto_pin`、`unpin_after_view`、`title_badge`、`task_badge`、`interrupted_badge`、`interrupted_badge_pos`（`left`/`right`）与 `auto_translate` |
 | `clear_interrupted` | 清除指定对话（传入 `conversation_id`）或全部对话的 `🟡` 中断标记 |
-| `restore_all` | 还原所有由本插件管理的自动置顶并清除全部 `🟢`/`🔵`/`🟡` 标题标识 |
+| `restore_all` | 还原所有由本插件管理的自动置顶并清除全部 `🟢`/`🔵`/`🟡` 标题标识（保留已生成标题，绝不清空为 `Untitled`） |
 
 ---
 
@@ -129,6 +132,7 @@ stateDiagram-v2
 | `task_badge` | `bool` | `true` | 对话存在运行中后台任务时是否添加 `🔵`（不自动置顶） |
 | `interrupted_badge` | `bool` | `true` | 额度/网络中断或队列待发时是否显示 `🟡` |
 | `interrupted_badge_pos` | `"left" \| "right"` | `"left"` | `🟡` 显示在标题左侧（`🟡 标题`）还是右侧（`标题 🟡`） |
+| `auto_translate` | `bool` | `true` | 是否自动将英文对话标题翻译为简体中文（关闭后 100% 离线运行） |
 | `poll_interval` | `float` | `2.5` | 后台轮询兜底间隔（秒，最小 `2.0`） |
 
 ---
@@ -155,11 +159,15 @@ conversation-monitor/
 │       ├── config.py              # 常量、日志轮转、跨平台文件锁与原子状态存储
 │       ├── rpc.py                 # Language Server 自动发现与 Connect RPC 封装
 │       ├── classifier.py          # 标题徽标解析、额度/网络中断分类与尾部切片读取
+│       ├── translator.py          # 英文标题自动汉化、术语规整与缓存迁移
+│       ├── updater.py             # GitHub 版本检测与安全原地更新
 │       └── engine.py              # 状态同步引擎、快照构建与 Hook 处理
 ├── ui/
 │   └── app.html                   # 精简交互式 MCP App 面板
 └── tests/
     ├── test_classifier.py         # 分类器、徽标与尾部读取单元测试
+    ├── test_translator.py         # 自动汉化、术语规整与缓存迁移单元测试
+    ├── test_updater.py            # 版本检测与原地升级单元测试
     └── test_engine.py             # 完整生命周期与状态迁移单元测试
 ```
 
@@ -174,17 +182,18 @@ python -m unittest discover -s tests -v
 # 语法编译检查
 python -m py_compile scripts/sync_status.py scripts/mcp_server.py scripts/monitor/*.py
 
-# 手动执行一次状态同步或导出快照
+# 手动执行一次状态同步、导出快照或立即汉化全部英文标题
 python scripts/sync_status.py
 python scripts/sync_status.py --snapshot
+python scripts/sync_status.py --translate
 ```
 
 ---
 
 ## 隐私与安全 / Privacy & Security
 
-- **100% 本地运行**：仅连接本机 Antigravity Language Server 接口，并按需读取本地 `transcript.jsonl` 尾部最后数 KB 片段用于识别中断错误；**不扫描 Token 用量，不上传任何数据到外部服务器**。
-- **状态隔离**：运行时状态保存在 Antigravity 的 `${PLUGIN_DATA}`（或本地 `data/` 目录），已被 `.gitignore` 严格排除，不会进入版本库。
+- **本地优先与按需联网**：状态监控仅连接本机 Antigravity Language Server 接口，并按需读取本地 `transcript.jsonl` 尾部最后数 KB 片段用于识别中断错误；**不扫描 Token 用量，不上传对话正文**。仅当开启 `auto_translate`（可在面板设置中随时关闭）且检测到纯英文标题时，才会向 Google Translate 公共接口发送该短标题以获取中文译文；关闭 `auto_translate` 后 100% 离线运行。
+- **状态隔离**：运行时状态与翻译缓存保存在 Antigravity 的 `${PLUGIN_DATA}`（或本地 `data/` 目录），已被 `.gitignore` 严格排除，不会进入版本库。
 
 ---
 

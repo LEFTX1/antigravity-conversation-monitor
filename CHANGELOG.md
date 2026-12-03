@@ -2,6 +2,18 @@
 
 All notable changes to `antigravity-conversation-monitor` are documented in this file.
 
+## [2.2.0] - 2026-12-04
+
+### Added
+- **合并并内置英文标题自动汉化**：原生集成原 `auto-translate-conversations` 核心能力（`scripts/monitor/translator.py`），新增 `auto_translate` 开关（默认开启）与 `translate_titles` MCP 工具 / `sync_status.py --translate` CLI 入口，并在设置面板新增「标题汉化」开关与「立即汉化全部」按钮。
+- **状态标剥离与术语规范化**：先剥离 `🟢`/`🔵`/`🟡` 状态标再执行检测与翻译，支持专有名词替换、`AGENTS：` 前缀保留、多行错位逐条兜底、120 秒失败退避，以及首次运行自动迁移旧版 `translations_cache.json` 缓存并清理带圆点的脏键。
+
+### Fixed
+- **彻底修复 `Untitled Conversation` 标题丢失问题**：修复 `_reconcile_title_patch`、子代理清理与 `restore_all_managed` 在对话结束或还原时将 `had_custom_title=False` 的标题写回 `""` 的缺陷，避免 `state.summary` 失效后（如 `/compact` 或重启）标题彻底消失。
+
+### Changed
+- **看板界面重设计与策略条升级**：全新极简仪表盘与默认收起的对话明细抽屉，新增亮/暗色自适应样式及顶栏策略条「自动汉化」状态胶囊。
+
 ## [2.1.2] - 2026-12-02
 
 ### Fixed

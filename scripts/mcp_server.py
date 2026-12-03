@@ -134,7 +134,7 @@ def monitor_app_html() -> str:
 @mcp.tool(
     name="open_conversation_monitor",
     title="打开对话状态监控面板",
-    description="打开实时对话状态监控看板，显示运行中 🟢、中断/队列待发/草稿 🟡、后台任务 🔵 与自动置顶状态。",
+    description="打开实时对话状态监控看板，显示运行中 🟢、中断/队列待发/草稿 🟡、后台任务 🔵、自动置顶与英文标题自动汉化状态。",
     meta=PANE_META,
 )
 def open_conversation_monitor() -> types.CallToolResult:
@@ -157,7 +157,7 @@ def get_monitor_snapshot() -> types.CallToolResult:
 @mcp.tool(
     name="sync_now",
     title="立即同步对话置顶与状态标识",
-    description="立即扫描全部对话并同步运行中置顶、🟢 运行标、🟡 中断/待发标与 🔵 后台任务标。",
+    description="立即扫描全部对话并同步运行中置顶、🟢 运行标、🟡 中断/待发标、🔵 后台任务标与英文标题自动汉化。",
 )
 def sync_now() -> types.CallToolResult:
     """Trigger an immediate full reconciliation pass."""
@@ -166,8 +166,8 @@ def sync_now() -> types.CallToolResult:
 
 @mcp.tool(
     name="set_monitor_config",
-    title="配置运行置顶与状态圆点标识",
-    description="开关自动置顶、点击切换后取消置顶(unpin_after_view)、运行中 🟢 标题标、后台任务 🔵 标题标、中断/队列待发/草稿 🟡 标题标及 🟡 显示位置（left/right）。",
+    title="配置运行置顶、状态圆点与自动汉化",
+    description="开关自动置顶、点击切换后取消置顶(unpin_after_view)、运行中 🟢 标题标、后台任务 🔵 标题标、中断/队列待发/草稿 🟡 标题标、🟡 显示位置（left/right）与英文标题自动汉化(auto_translate)。",
 )
 def set_monitor_config(
     auto_pin: bool | None = None,
@@ -176,6 +176,7 @@ def set_monitor_config(
     interrupted_badge: bool | None = None,
     interrupted_badge_pos: str | None = None,
     task_badge: bool | None = None,
+    auto_translate: bool | None = None,
 ) -> types.CallToolResult:
     """Update plugin configuration and apply immediately."""
     monitor.update_config(
@@ -186,8 +187,38 @@ def set_monitor_config(
         interrupted_badge=interrupted_badge,
         interrupted_badge_pos=interrupted_badge_pos,
         task_badge=task_badge,
+        auto_translate=auto_translate,
     )
     return _tool_result(_refresh_snapshot(force_sync=False))
+
+
+@mcp.tool(
+    name="translate_titles",
+    title="立即汉化英文对话标题",
+    description="扫描全部对话，将英文标题自动翻译为自然简体中文（自动保留 🟢/🔵/🟡 状态标）。",
+)
+def translate_titles() -> types.CallToolResult:
+    """Scan conversations and translate English titles into Simplified Chinese."""
+    res = monitor.translate_all_titles(DATA_DIR)
+    snap = _refresh_snapshot(force_sync=False)
+    snap["translateResult"] = res
+    if not res.get("ok"):
+        return types.CallToolResult(
+            isError=True,
+            content=[types.TextContent(type="text", text=f"汉化失败：{res.get('error', '未知错误')}")],
+            structuredContent=snap,
+        )
+    cnt = int(res.get("translated") or 0)
+    scanned = int(res.get("scanned") or 0)
+    if cnt > 0:
+        preview = "；".join(f"{it['from']} → {it['to']}" for it in (res.get("items") or [])[:5])
+        msg = f"已扫描 {scanned} 个对话，成功汉化 {cnt} 个英文标题：{preview}"
+    else:
+        msg = f"已扫描 {scanned} 个对话，所有对话标题均已为中文。"
+    return types.CallToolResult(
+        content=[types.TextContent(type="text", text=msg)],
+        structuredContent=snap,
+    )
 
 
 @mcp.tool(

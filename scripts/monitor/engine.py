@@ -43,6 +43,7 @@ from .rpc import (
     rpc_conversation,
     stream_agent_state_snapshot,
 )
+from .translator import needs_translation, translate_clean_titles
 
 LIVE_PENDING_REASONS = frozenset({"queued", "draft"})
 
@@ -292,33 +293,32 @@ def _reconcile_title_patch(
     has_bg_task: bool,
     cfg: dict[str, Any],
     managed_titles: dict[str, Any],
+    translated_title: str | None = None,
 ) -> str | None:
     clean_title = strip_status_badges(cur_title, cfg)
-    existing_meta = managed_titles.get(cid)
-    had_custom = existing_meta["had_custom_title"] if existing_meta else bool(clean_title)
-    base_title = clean_title or truncate_summary(summary)
-    if not base_title:
+    raw_base = clean_title or truncate_summary(summary)
+    if not raw_base:
         return None
+
+    tr_clean = (translated_title or "").strip()
+    base_title = tr_clean or raw_base
 
     desired_title = compose_title(base_title, run_state, is_interrupted, cfg, has_bg_task=has_bg_task)
     if desired_title != base_title:
+        existing_meta = managed_titles.get(cid)
         if not existing_meta:
             managed_titles[cid] = {
-                "had_custom_title": had_custom,
+                "had_custom_title": True,
                 "badged_title_written": desired_title,
             }
         else:
+            existing_meta["had_custom_title"] = True
             existing_meta["badged_title_written"] = desired_title
         return desired_title if cur_title != desired_title else None
 
-    if existing_meta or cur_title != clean_title:
-        meta = managed_titles.pop(cid, None)
-        is_auto_title = bool(
-            meta and not meta.get("had_custom_title", True) and cur_title == meta.get("badged_title_written")
-        )
-        restored = "" if is_auto_title else clean_title
-        if cur_title != restored:
-            return restored
+    managed_titles.pop(cid, None)
+    if base_title and cur_title != base_title:
+        return base_title
     return None
 
 
@@ -403,6 +403,27 @@ def sync_all(
         persisted_drafts = read_persisted_input_drafts()
         view_ts_by_cid = _collect_view_times(trajectories, by_id)
         trajectories_ok = (trajectories is not None) or bool(view_ts_by_cid)
+
+        translations: dict[str, str] = {}
+        if cfg.get("auto_translate", True):
+            candidates: list[str] = []
+            for conv in by_id.values():
+                if is_child_conversation(conv):
+                    continue
+                c_ann = conv.get("annotations") or {}
+                c_st = conv.get("state") or {}
+                raw_base = strip_status_badges(c_ann.get("title") or "", cfg) or truncate_summary(
+                    c_st.get("summary") or ""
+                )
+                if raw_base and needs_translation(raw_base):
+                    candidates.append(raw_base)
+            if candidates:
+                translations = translate_clean_titles(
+                    candidates,
+                    resolved_dir,
+                    allow_network=(not fast_only),
+                )
+
         changes = 0
         for cid, conv in by_id.items():
             annotations = conv.get("annotations") or {}
@@ -412,14 +433,13 @@ def sync_all(
 
             if is_child_conversation(conv):
                 had_pin = cid in managed_pins and cur_pinned
-                meta = managed_titles.get(cid)
                 _clear_tracking_for_cid(state, managed_pins, cid)
                 patch: dict[str, Any] = {}
                 if had_pin:
                     patch["pinned"] = False
                 clean = strip_status_badges(cur_title, cfg)
-                if cur_title != clean:
-                    patch["title"] = "" if (meta and not meta.get("had_custom_title", True)) else clean
+                if cur_title != clean and clean:
+                    patch["title"] = clean
                 if patch:
                     try:
                         rpc_conversation("UpdateConversation", {"conversationId": cid, "annotations": patch}, addr, csrf)
@@ -595,6 +615,7 @@ def sync_all(
 
             is_interrupted = cid in interrupted
             has_bg_task = bool(bg_tasks_by_cid.get(cid))
+            raw_base_for_tr = strip_status_badges(cur_title, cfg) or truncate_summary(conv_state.get("summary") or "")
             new_title = _reconcile_title_patch(
                 cid,
                 cur_title,
@@ -604,6 +625,7 @@ def sync_all(
                 has_bg_task,
                 cfg,
                 managed_titles,
+                translated_title=translations.get(raw_base_for_tr),
             )
             if new_title is not None:
                 patch["title"] = new_title
@@ -788,6 +810,7 @@ def update_config(
     interrupted_badge: bool | None = None,
     interrupted_badge_pos: str | None = None,
     task_badge: bool | None = None,
+    auto_translate: bool | None = None,
 ) -> dict[str, Any]:
     """Persist configuration updates and immediately reconcile sidebar badges."""
     resolved_dir = get_data_dir(data_dir)
@@ -805,9 +828,90 @@ def update_config(
             state["config"]["interrupted_badge_pos"] = interrupted_badge_pos
         if task_badge is not None:
             state["config"]["task_badge"] = bool(task_badge)
+        if auto_translate is not None:
+            state["config"]["auto_translate"] = bool(auto_translate)
         save_state(resolved_dir, state)
     sync_all(resolved_dir)
     return load_state(resolved_dir)["config"]
+
+
+def translate_all_titles(
+    data_dir: str | None = None,
+    max_pages: int = 4,
+) -> dict[str, Any]:
+    """Scan conversations and translate English titles to Chinese while preserving status badges."""
+    resolved_dir = get_data_dir(data_dir)
+    addr, csrf = find_language_server_info(data_dir=resolved_dir)
+    if not addr or not csrf:
+        return {"ok": False, "error": "Language Server 未连接", "translated": 0, "scanned": 0, "items": []}
+
+    convs = list_all_conversations(addr, csrf, page_size=50, max_pages=max_pages)
+    bg_tasks_by_cid = list_background_tasks(addr, csrf)
+
+    with state_lock(resolved_dir):
+        state = load_state(resolved_dir)
+        cfg = state["config"]
+        interrupted = state["interrupted"]
+        managed_titles = state["managed_titles"]
+
+        pending: list[tuple[dict[str, Any], str]] = []
+        for conv in convs:
+            if is_child_conversation(conv):
+                continue
+            ann = conv.get("annotations") or {}
+            st = conv.get("state") or {}
+            raw_base = strip_status_badges(ann.get("title") or "", cfg) or truncate_summary(st.get("summary") or "")
+            if raw_base and needs_translation(raw_base):
+                pending.append((conv, raw_base))
+
+        unique_bases = list(dict.fromkeys(base for _, base in pending))
+        translations: dict[str, str] = {}
+        chunk_size = 15
+        for idx in range(0, len(unique_bases), chunk_size):
+            chunk = unique_bases[idx : idx + chunk_size]
+            translations.update(
+                translate_clean_titles(
+                    chunk,
+                    resolved_dir,
+                    allow_network=True,
+                    max_batch=chunk_size,
+                )
+            )
+
+        items: list[dict[str, str]] = []
+        for conv, raw_base in pending:
+            zh_title = (translations.get(raw_base) or "").strip()
+            if not zh_title or zh_title == raw_base:
+                continue
+            cid = conv.get("id") or ""
+            if not cid:
+                continue
+            ann = conv.get("annotations") or {}
+            st = conv.get("state") or {}
+            cur_title = ann.get("title") or ""
+            run_state = st.get("runState") or "RUN_STATE_IDLE"
+            is_intr = cid in interrupted
+            has_bg = bool(bg_tasks_by_cid.get(cid))
+            desired = compose_title(zh_title, run_state, is_intr, cfg, has_bg_task=has_bg)
+            if desired == cur_title:
+                continue
+            try:
+                rpc_conversation("UpdateConversation", {"conversationId": cid, "annotations": {"title": desired}}, addr, csrf)
+                if desired != zh_title:
+                    managed_titles[cid] = {
+                        "had_custom_title": True,
+                        "badged_title_written": desired,
+                    }
+                else:
+                    managed_titles.pop(cid, None)
+                items.append({"id": cid, "from": raw_base, "to": zh_title})
+                log_msg(resolved_dir, f"Translated {cid[:8]}: {raw_base!r} -> {desired!r}")
+            except Exception as exc:
+                log_msg(resolved_dir, f"Failed translate UpdateConversation {cid[:8]}: {exc}")
+
+        if items:
+            save_state(resolved_dir, state)
+        return {"ok": True, "translated": len(items), "scanned": len(convs), "items": items}
 
 
 def restore_all_managed(data_dir: str | None = None) -> dict[str, Any]:
@@ -835,13 +939,9 @@ def restore_all_managed(data_dir: str | None = None) -> dict[str, Any]:
                 if cid in state["managed_pins"] and ann.get("pinned"):
                     patch["pinned"] = False
                 cur_title = ann.get("title") or ""
-                meta = state["managed_titles"].get(cid)
                 clean = strip_status_badges(cur_title, cfg)
-                if cur_title != clean:
-                    is_auto = bool(
-                        meta and not meta.get("had_custom_title", True) and cur_title == meta.get("badged_title_written")
-                    )
-                    patch["title"] = "" if is_auto else clean
+                if cur_title != clean and clean:
+                    patch["title"] = clean
                 if patch:
                     rpc_conversation("UpdateConversation", {"conversationId": cid, "annotations": patch}, addr, csrf)
                     restored += 1

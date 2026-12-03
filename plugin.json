@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "conversation-monitor",
   "displayName": "对话状态监控",
-  "description": "自动置顶运行中对话并加 🟢 状态标；存在运行中后台任务时自动标记 🔵；任务因额度/网络中断、存在队列待发消息或持久化草稿时自动在标题左/右侧标记 🟡，结束或恢复后自动消失。",
-  "version": "2.1.2",
+  "description": "自动置顶运行中对话并加 🟢 状态标；存在运行中后台任务时自动标记 🔵；任务因额度/网络中断、存在队列待发消息或持久化草稿时自动在标题左/右侧标记 🟡，结束或恢复后自动消失；并内置英文对话标题自动汉化为简体中文。",
+  "version": "2.2.0",
   "logo": "assets/logo.svg",
   "author": {
     "name": "LEFTX1",
@@ -15,6 +15,7 @@
   "suggestedPrompts": [
     "打开对话状态监控面板",
     "立即同步对话运行与中断状态",
+    "立即汉化所有英文对话标题",
     "清除所有中断标记并还原置顶"
   ]
 }
