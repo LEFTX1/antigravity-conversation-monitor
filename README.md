@@ -172,6 +172,12 @@ rm -rf ~/.gemini/config/plugins/conversation-monitor
 
 ---
 
+## ⭐ Star History
+
+[![Star History Chart](https://api.star-history.com/svg?repos=LEFTX1/antigravity-conversation-monitor&type=Date)](https://www.star-history.com/#LEFTX1/antigravity-conversation-monitor&Date)
+
+---
+
 ## License
 
 [MIT](./LICENSE)
