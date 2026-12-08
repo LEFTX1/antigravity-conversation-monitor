@@ -1580,7 +1580,7 @@ function showToast(e){
 
 function getInstallCmd(e){
   let t=/win/i.test(String(navigator?.platform||navigator?.userAgent||"")),n=e?.commands||{};
-  return t&&n.windows?n.windows:!t&&n.unix?n.unix:n.windows||n.agy||`irm ${CM_REPO.replace("https://github.com/","https://raw.githubusercontent.com/")}/main/install.ps1 | iex`;
+  return t&&n.windows?n.windows:!t&&n.unix?n.unix:n.windows||n.agy||`irm ${CM_REPO.replace("https://github.com/","https://raw.githubusercontent.com/")}/main/scripts/install.ps1 | iex`;
 }
 
 const CM_SAFE_ABS_RE=/^https?:\/\/[^\s<>"'`]+$/i,CM_SAFE_REL_RE=/^(?!#)(?![a-zA-Z][a-zA-Z0-9+.-]*:)[A-Za-z0-9._\-/]+(?:#[A-Za-z0-9._-]+)?$/;

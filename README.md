@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/logo.svg" width="84" height="84" alt="Antigravity 对话状态监控 Logo" />
+<img src="docs/assets/logo.svg" width="84" height="84" alt="Antigravity 对话状态监控 Logo" />
 
 # Antigravity 对话状态监控 (`conversation-monitor`)
 
@@ -10,7 +10,7 @@
 
 [![Antigravity Plugin](https://img.shields.io/badge/Google_Antigravity-Plugin-10b981?style=flat-square&logo=google&logoColor=white)](https://github.com/LEFTX1/antigravity-conversation-monitor)
 [![MCP App](https://img.shields.io/badge/MCP-App_%26_Server-38bdf8?style=flat-square)](https://modelcontextprotocol.io)
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
+[![Rust Native](https://img.shields.io/badge/Rust-Native_Zero_Python-f97316?style=flat-square&logo=rust&logoColor=white)](rust/Cargo.toml)
 [![Privacy](https://img.shields.io/badge/Privacy-100%25_Local-10b981?style=flat-square)](#privacy--security)
 [![License: MIT](https://img.shields.io/badge/License-MIT-fbbf24?style=flat-square)](LICENSE)
 
@@ -23,21 +23,21 @@
 > 以下截图均使用脱敏示例数据生成，展示真实状态圆点标识、英文标题自动汉化与控制面板交互效果。
 
 <p align="center">
-  <img src="docs/preview-sidebar-badges.png" alt="Antigravity Left Sidebar Status Badges and Auto Translate Preview" width="100%" />
+  <img src="docs/assets/preview-sidebar-badges.png" alt="Antigravity Left Sidebar Status Badges and Auto Translate Preview" width="100%" />
 </p>
 <p align="center">
   <sub><strong>左侧栏状态标识与自动汉化（🟢 运行中置顶 · 🔵 后台任务 · 🟡 中断/队列待发 · 英文标题剥离圆点自动译为中文）</strong></sub>
 </p>
 
 <p align="center">
-  <img src="docs/preview-panel.png" alt="Conversation Monitor v2.2.0 Interactive MCP App Panel" width="100%" />
+  <img src="docs/assets/preview-panel.png" alt="Conversation Monitor v2.2.0 Interactive MCP App Panel" width="100%" />
 </p>
 <p align="center">
   <sub><strong>v2.2.0 交互式看板：状态 KPI 卡片 · 策略状态胶囊（含自动汉化）· 展开明细筛选与快捷置顶/清除</strong></sub>
 </p>
 
 <p align="center">
-  <img src="docs/preview-settings-update.png" alt="Conversation Monitor Settings Popover and Built-in GitHub Updater" width="100%" />
+  <img src="docs/assets/preview-settings-update.png" alt="Conversation Monitor Settings Popover and Built-in GitHub Updater" width="100%" />
 </p>
 <p align="center">
   <sub><strong>设置面板与内置检查更新：英文标题自动汉化开关 · 一键汉化全部 · GitHub NEW 徽标与 Markdown 更新日志</strong></sub>
@@ -67,22 +67,22 @@ Please install the Google Antigravity plugin from https://github.com/LEFTX1/anti
 
 ```bash
 agy plugin install https://github.com/LEFTX1/antigravity-conversation-monitor
-python -m pip install mcp
+cargo build --release --manifest-path ~/.gemini/config/plugins/conversation-monitor/rust/Cargo.toml
 ```
 
 #### Windows (PowerShell)
 
 ```powershell
-irm https://raw.githubusercontent.com/LEFTX1/antigravity-conversation-monitor/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/LEFTX1/antigravity-conversation-monitor/main/scripts/install.ps1 | iex
 ```
 
 #### macOS / Linux (Bash)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/LEFTX1/antigravity-conversation-monitor/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/LEFTX1/antigravity-conversation-monitor/main/scripts/install.sh | bash
 ```
 
-> 安装脚本会自动将插件安装至 `~/.gemini/config/plugins/conversation-monitor`，自动检测并安装 `mcp>=1.2.0` 依赖，且升级覆盖时保留原有本地状态数据。安装后重启 Antigravity（或在 **Customizations > Installed** 开关重载插件）即可生效。
+> **纯原生 Rust 二进制（零 Python 依赖）**，安装脚本会自动将插件安装至 `~/.gemini/config/plugins/conversation-monitor`，自动编译原生二进制并触发热重载，升级覆盖时保留原有本地状态数据。
 
 ---
 
@@ -149,35 +149,20 @@ stateDiagram-v2
 ## 项目结构 / Project Architecture
 
 ```text
-conversation-monitor/
-├── plugin.json                    # Antigravity 原生插件清单
-├── mcp_config.json                # MCP stdio 服务配置
-├── hooks.json                     # SessionStart / PreInvocation / Stop 生命周期钩子
-├── pyproject.toml                 # Python 项目元数据与 Ruff 规范配置
-├── requirements.txt               # 运行依赖 (mcp>=1.2.0)
-├── install.ps1 / install.sh       # Windows / macOS / Linux 一键安装脚本
-├── assets/
-│   └── logo.svg                   # 插件矢量图标
-├── skills/conversation-monitor/
-│   └── SKILL.md                   # Agent Skill 使用说明
-├── scripts/
-│   ├── sync_status.py             # Hook 与 CLI 轻量入口
-│   ├── mcp_server.py              # FastMCP 服务端与后台同步线程
-│   └── monitor/                   # 核心业务包
-│       ├── __init__.py            # 公共 API 导出
-│       ├── config.py              # 常量、日志轮转、跨平台文件锁与原子状态存储
-│       ├── rpc.py                 # Language Server 自动发现与 Connect RPC 封装
-│       ├── classifier.py          # 标题徽标解析、额度/网络中断分类与尾部切片读取
-│       ├── translator.py          # 英文标题自动汉化、术语规整与缓存迁移
-│       ├── updater.py             # GitHub 版本检测与安全原地更新
-│       └── engine.py              # 状态同步引擎、快照构建与 Hook 处理
+antigravity-conversation-monitor/
+├── .github/workflows/ci.yml       # Rust 自动化测试与构建 CI
+├── docs/                          # CHANGELOG.md 与视觉资源（docs/assets/logo.svg, preview-*.png）
+├── rust/                          # 纯原生 Rust 后端 Crate（Cargo.toml, Cargo.lock, src/）
+│   └── src/                       # config / rpc / classifier / translator / updater / engine / mcp_stdio
+├── scripts/                       # Windows / macOS / Linux 一键安装脚本（install.ps1, install.sh）
+├── skills/conversation-monitor/   # Agent Skill 使用说明（SKILL.md）
 ├── ui/
 │   └── app.html                   # 精简交互式 MCP App 面板
-└── tests/
-    ├── test_classifier.py         # 分类器、徽标与尾部读取单元测试
-    ├── test_translator.py         # 自动汉化、术语规整与缓存迁移单元测试
-    ├── test_updater.py            # 版本检测与原地升级单元测试
-    └── test_engine.py             # 完整生命周期与状态迁移单元测试
+├── hooks.json                     # SessionStart / PreInvocation / Stop 生命周期钩子
+├── mcp_config.json                # MCP stdio 服务配置
+├── plugin.json                    # Antigravity 原生插件清单
+├── LICENSE
+└── README.md
 ```
 
 ---
@@ -185,16 +170,14 @@ conversation-monitor/
 ## 本地开发与测试 / Development & Testing
 
 ```bash
-# 运行 Python 单元测试
-python -m unittest discover -s tests -v
-
-# 语法编译检查
-python -m py_compile scripts/sync_status.py scripts/mcp_server.py scripts/monitor/*.py
+# 运行 Rust 单元测试与发布版构建
+cargo test --manifest-path rust/Cargo.toml
+cargo build --release --manifest-path rust/Cargo.toml
 
 # 手动执行一次状态同步、导出快照或立即汉化全部英文标题
-python scripts/sync_status.py
-python scripts/sync_status.py --snapshot
-python scripts/sync_status.py --translate
+./bin/conversation-monitor
+./bin/conversation-monitor --snapshot
+./bin/conversation-monitor --translate
 ```
 
 ---
@@ -212,13 +195,13 @@ python scripts/sync_status.py --translate
 
 ```powershell
 # Windows
-python "$env:USERPROFILE\.gemini\config\plugins\conversation-monitor\scripts\sync_status.py" --restore
+& "$env:USERPROFILE\.gemini\config\plugins\conversation-monitor\bin\conversation-monitor.exe" --restore
 Remove-Item -Recurse -Force "$env:USERPROFILE\.gemini\config\plugins\conversation-monitor"
 ```
 
 ```bash
 # macOS / Linux
-python3 ~/.gemini/config/plugins/conversation-monitor/scripts/sync_status.py --restore
+~/.gemini/config/plugins/conversation-monitor/bin/conversation-monitor --restore
 rm -rf ~/.gemini/config/plugins/conversation-monitor
 ```
 

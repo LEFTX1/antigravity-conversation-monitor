@@ -21,12 +21,11 @@ const CACHE_TTL_SEC: f64 = 6.0 * 3600.0;
 const MANAGED_TOP_FILES: &[&str] = &[
     "plugin.json",
     "README.md",
-    "CHANGELOG.md",
     "LICENSE",
     "mcp_config.json",
     "hooks.json",
 ];
-const MANAGED_DIRS: &[&str] = &["assets", "bin", "scripts", "skills", "ui"];
+const MANAGED_DIRS: &[&str] = &["bin", "docs", "rust", "scripts", "skills", "ui"];
 const STALE_PRUNE_EXTS: &[&str] = &[".py", ".js", ".css", ".html", ".md", ".svg", ".json", ".exe"];
 
 fn semver_re() -> &'static Regex {
@@ -388,8 +387,8 @@ fn default_download_file(url: &str, dest_path: &Path, timeout_sec: f64) -> Resul
 
 fn commands_for_slug(slug: &str, branch: &str) -> Value {
     json!({
-        "windows": format!("irm https://raw.githubusercontent.com/{slug}/{branch}/install.ps1 | iex"),
-        "unix": format!("curl -fsSL https://raw.githubusercontent.com/{slug}/{branch}/install.sh | bash"),
+        "windows": format!("irm https://raw.githubusercontent.com/{slug}/{branch}/scripts/install.ps1 | iex"),
+        "unix": format!("curl -fsSL https://raw.githubusercontent.com/{slug}/{branch}/scripts/install.sh | bash"),
         "agy": format!("agy plugin install https://github.com/{slug}"),
     })
 }
@@ -589,10 +588,16 @@ where
             String::new()
         };
         if has_update || force || notes.is_empty() || cached_chg_v != 2 {
-            let ch_url =
-                format!("https://raw.githubusercontent.com/{slug}/{DEFAULT_BRANCH}/CHANGELOG.md{bust}");
-            if let Ok(ch_raw) = fetch_text(&ch_url, timeout_sec) {
-                notes = extract_changelog_section(&ch_raw, &remote_ver);
+            for rel in ["docs/CHANGELOG.md", "CHANGELOG.md"] {
+                let ch_url =
+                    format!("https://raw.githubusercontent.com/{slug}/{DEFAULT_BRANCH}/{rel}{bust}");
+                if let Ok(ch_raw) = fetch_text(&ch_url, timeout_sec) {
+                    let parsed = extract_changelog_section(&ch_raw, &remote_ver);
+                    if !parsed.is_empty() {
+                        notes = parsed;
+                        break;
+                    }
+                }
             }
         }
 
@@ -912,11 +917,15 @@ where
         .unwrap_or(&prev_ver)
         .trim()
         .to_string();
-    let mut notes = String::new();
-    let local_changelog = root.join("CHANGELOG.md");
-    if let Ok(ch) = fs::read_to_string(local_changelog) {
-        notes = extract_changelog_section(&ch, &new_ver);
-    }
+    let notes = ["docs/CHANGELOG.md", "CHANGELOG.md"]
+        .into_iter()
+        .find_map(|rel| {
+            fs::read_to_string(root.join(rel))
+                .ok()
+                .map(|ch| extract_changelog_section(&ch, &new_ver))
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_default();
 
     let now_ms = (now_unix_f64() * 1000.0) as i64;
     let cur_pid = std::process::id() as i64;

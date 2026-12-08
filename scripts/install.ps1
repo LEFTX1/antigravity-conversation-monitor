@@ -26,7 +26,7 @@ try {
     New-Item -ItemType Directory -Force -Path $TargetDir | Out-Null
 
     # Copy plugin manifests & docs while preserving existing local data/
-    $Files = @("plugin.json", "README.md", "CHANGELOG.md", "LICENSE", "Cargo.toml", "mcp_config.json", "hooks.json")
+    $Files = @("plugin.json", "README.md", "LICENSE", "mcp_config.json", "hooks.json")
     foreach ($f in $Files) {
         $srcFile = Join-Path $SourceRoot $f
         if (Test-Path $srcFile) {
@@ -34,7 +34,7 @@ try {
         }
     }
 
-    $Dirs = @("assets", "bin", "skills", "src", "ui")
+    $Dirs = @("bin", "docs", "rust", "scripts", "skills", "ui")
     foreach ($d in $Dirs) {
         $srcSub = Join-Path $SourceRoot $d
         if (Test-Path $srcSub) {
@@ -80,10 +80,10 @@ try {
     if (-not (Test-Path $BinPath) -and (Get-Command cargo -ErrorAction SilentlyContinue)) {
         Write-Host "    Building Rust binary via cargo build --release ..."
         Push-Location $TargetDir
-        cargo build --release
-        if ($LASTEXITCODE -eq 0 -and (Test-Path "target\release\conversation-monitor.exe")) {
+        cargo build --release --manifest-path rust/Cargo.toml
+        if ($LASTEXITCODE -eq 0 -and (Test-Path "rust\target\release\conversation-monitor.exe")) {
             New-Item -ItemType Directory -Force -Path "bin" | Out-Null
-            Copy-Item "target\release\conversation-monitor.exe" $BinPath -Force
+            Copy-Item "rust\target\release\conversation-monitor.exe" $BinPath -Force
         }
         Pop-Location
     }

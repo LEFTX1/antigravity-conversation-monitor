@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run Rust unit & integration tests
+        run: cargo test --manifest-path rust/Cargo.toml --verbose
+
+      - name: Verify release build compiles
+        run: cargo check --release --manifest-path rust/Cargo.toml
