@@ -18,6 +18,22 @@
 
 ---
 
+## 一句话发送给 Antigravity 安装它 · One-Prompt Install
+
+打开 **Google Antigravity** 对话框，直接把下面这句话发给它，自动完成拉取、编译原生 Rust 插件、热重载并打开面板：
+
+```text
+帮我安装 Google Antigravity 插件 https://github.com/LEFTX1/antigravity-conversation-monitor ，装完后重载插件并帮我打开「对话状态监控」面板。
+```
+
+**English:**
+
+```text
+Install the Google Antigravity plugin https://github.com/LEFTX1/antigravity-conversation-monitor, reload it, and open the Conversation Monitor panel.
+```
+
+---
+
 ## 界面预览 · Visual Preview
 
 > 以下截图均使用脱敏示例数据生成，展示真实状态圆点标识、英文标题自动汉化与控制面板交互效果。
@@ -45,23 +61,7 @@
 
 ---
 
-## 一键安装 / One-Line Install
-
-### 方式一（推荐）：一句话让 AI 自动安装 · One-Prompt AI Install
-
-> 打开 **Google Antigravity**（或 Claude Code / Gemini CLI / Cursor）对话框，**直接把下面这句话发给 AI**，无需手动敲任何终端命令，AI 会自动帮你拉取仓库、安装依赖并重载打开控制面板：
-
-```text
-请帮我安装 Google Antigravity 插件 https://github.com/LEFTX1/antigravity-conversation-monitor ，装完后重载插件并帮我打开「对话状态监控」面板。
-```
-
-**English Prompt:**
-
-```text
-Please install the Google Antigravity plugin from https://github.com/LEFTX1/antigravity-conversation-monitor, reload it, and open the Conversation Monitor panel.
-```
-
-### 方式二：命令行安装 / CLI Install
+## 命令行安装 / CLI Install
 
 #### Antigravity CLI (`agy`)
 
