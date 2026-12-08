@@ -1,0 +1,21 @@
+[package]
+name = "conversation-monitor"
+version = "2.2.0"
+edition = "2021"
+description = "Antigravity conversation status monitor, auto-pinner, interruption detector, title translator, and MCP App server."
+
+[dependencies]
+chrono = "0.4"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", features = ["socks-proxy"] }
+url = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

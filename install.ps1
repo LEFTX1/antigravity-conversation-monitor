@@ -26,7 +26,7 @@ try {
     New-Item -ItemType Directory -Force -Path $TargetDir | Out-Null
 
     # Copy plugin manifests & docs while preserving existing local data/
-    $Files = @("plugin.json", "README.md", "CHANGELOG.md", "LICENSE", "requirements.txt", "pyproject.toml", "mcp_config.json", "hooks.json")
+    $Files = @("plugin.json", "README.md", "CHANGELOG.md", "LICENSE", "Cargo.toml", "mcp_config.json", "hooks.json")
     foreach ($f in $Files) {
         $srcFile = Join-Path $SourceRoot $f
         if (Test-Path $srcFile) {
@@ -34,7 +34,7 @@ try {
         }
     }
 
-    $Dirs = @("assets", "scripts", "skills", "ui")
+    $Dirs = @("assets", "bin", "skills", "src", "ui")
     foreach ($d in $Dirs) {
         $srcSub = Join-Path $SourceRoot $d
         if (Test-Path $srcSub) {
@@ -76,31 +76,21 @@ try {
         }
     } catch {}
 
-    $PyCmd = Get-Command python -ErrorAction SilentlyContinue
-    if (-not $PyCmd) {
-        $PyCmd = Get-Command python3 -ErrorAction SilentlyContinue
-    }
-
-    if ($PyCmd) {
-        & $PyCmd.Source -c "import mcp" 2>$null
-        if ($LASTEXITCODE -ne 0) {
-            Write-Host "    Installing Python dependency: mcp ..."
-            $ReqPath = Join-Path $TargetDir "requirements.txt"
-            if (Test-Path $ReqPath) {
-                & $PyCmd.Source -m pip install -q -r $ReqPath
-            } else {
-                & $PyCmd.Source -m pip install -q "mcp>=1.2.0"
-            }
-            if ($LASTEXITCODE -ne 0) {
-                Write-Warning "Failed to auto-install 'mcp'. Please run: python -m pip install mcp"
-            } else {
-                Write-Host "    Python dependency 'mcp' is ready." -ForegroundColor Green
-            }
-        } else {
-            Write-Host "    Python dependency 'mcp' already installed." -ForegroundColor Green
+    $BinPath = Join-Path $TargetDir "bin\conversation-monitor.exe"
+    if (-not (Test-Path $BinPath) -and (Get-Command cargo -ErrorAction SilentlyContinue)) {
+        Write-Host "    Building Rust binary via cargo build --release ..."
+        Push-Location $TargetDir
+        cargo build --release
+        if ($LASTEXITCODE -eq 0 -and (Test-Path "target\release\conversation-monitor.exe")) {
+            New-Item -ItemType Directory -Force -Path "bin" | Out-Null
+            Copy-Item "target\release\conversation-monitor.exe" $BinPath -Force
         }
+        Pop-Location
+    }
+    if (Test-Path $BinPath) {
+        Write-Host "    Native Rust binary ready (zero Python dependency)." -ForegroundColor Green
     } else {
-        Write-Warning "Python was not found in PATH. Please install Python 3.10+ and run: pip install mcp"
+        Write-Warning "Native binary not found at $BinPath and cargo is not installed."
     }
 
     Write-Host ""

@@ -1775,7 +1775,8 @@ async function boot(){
   applyHostTheme(Zr.getHostContext());
   if(!q.snapshot)await refreshSnapshot();
   setTimeout(()=>{checkPluginUpdate(false,true).catch(()=>{});},450);
-  setInterval(()=>{refreshSnapshot();},3000);
+  setInterval(()=>{if(!document.hidden)refreshSnapshot();},8000);
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden)refreshSnapshot();});
 }
 boot().catch(e=>{q.errorMsg=String(e?.message||e||"初始化失败");render();});
 })();

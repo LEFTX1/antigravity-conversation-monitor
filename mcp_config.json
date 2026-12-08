@@ -1,9 +1,9 @@
 {
   "mcpServers": {
     "status": {
-      "command": "python",
+      "command": "bin/conversation-monitor.exe",
       "args": [
-        "${PLUGIN_ROOT}/scripts/mcp_server.py",
+        "--mcp",
         "--data_dir=${PLUGIN_DATA}"
       ]
     }
