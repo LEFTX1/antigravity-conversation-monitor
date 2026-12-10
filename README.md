@@ -46,10 +46,10 @@ Install the Google Antigravity plugin https://github.com/LEFTX1/antigravity-conv
 </p>
 
 <p align="center">
-  <img src="docs/assets/preview-panel.png" alt="Conversation Monitor v2.2.0 Interactive MCP App Panel" width="100%" />
+  <img src="docs/assets/preview-panel.png" alt="Conversation Monitor v2.3.0 Interactive MCP App Panel" width="100%" />
 </p>
 <p align="center">
-  <sub><strong>v2.2.0 交互式看板：状态 KPI 卡片 · 策略状态胶囊（含自动汉化）· 展开明细筛选与快捷置顶/清除</strong></sub>
+  <sub><strong>v2.3.0 交互式看板：主对话与 /btw 侧边对话聚合 KPI · 策略状态胶囊 · 展开明细筛选与快捷置顶/清除</strong></sub>
 </p>
 
 <p align="center">
@@ -95,6 +95,7 @@ curl -fsSL https://raw.githubusercontent.com/LEFTX1/antigravity-conversation-mon
 - **支持左侧 / 右侧自由切换**：可在交互面板或通过 MCP 工具将 `🟡` 位置切换为左侧（`🟡 标题`，默认）或右侧（`标题 🟡`），立即同步至左侧栏。
 - **重新运行自动消失**：中断的对话一旦重新开始运行，`🟡` 会立即自动移除并切换为 `🟢`（正常结束后恢复干净标题）；也支持手动一键清除单个或全部 `🟡`。
 - **英文标题自动汉化（内置合入，彻底解决冲突与 `Untitled Conversation`）**：在后台同步与手工触发时，先安全剥离 `🟢`/`🔵`/`🟡` 再将纯英文标题译为自然简体中文（带本地缓存、专有名词规整、失败退避及旧版缓存自动迁移），写回时保留对应状态标；彻底避免写空标题导致的 `Untitled Conversation` 丢失问题。
+- **原生识别对话内 `/btw` 侧边对话（`CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION`）**：通过父对话 `sideQuestionCascadeIds` 与 `StreamAgentStateUpdates.parentReferences` 双通道关联，实时捕获 `/btw` 侧边对话的运行中 🟢、后台任务 🔵、额度/网络中断、队列待发及 `sideQuestionView` 持久化草稿 🟡，并自动向上聚合至父对话置顶、圆点状态及看板侧边明细子行（彻底屏蔽子代理 Subagent）。
 - **极简交互看板 + 默认收起抽屉**：提供亮/暗色自适应的 MCP App 仪表盘（运行中 / 后台任务 / 中断待发 / 已置顶 KPI 卡片），默认收起明细列表，支持按状态筛选、搜索、手动置顶与面板内一键汉化/检查更新。
 - **零冗余、极简专注**：无任何 Token/上下文全量扫描、无桌面弹窗打扰；彻底忽略子代理（Subagent）会话与用户主动取消（`USER_CANCELED` / `RUN_STATE_CANCELLING`）。
 

@@ -1,6 +1,6 @@
 [package]
 name = "conversation-monitor"
-version = "2.2.0"
+version = "2.4.0"
 edition = "2021"
 description = "Antigravity conversation status monitor, auto-pinner, interruption detector, title translator, and MCP App server."
 

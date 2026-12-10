@@ -1,4 +1,8 @@
-use crate::config::{get_data_dir, home_dir, now_unix_f64, plugin_root};
+use crate::classifier::parse_iso_ts;
+use crate::config::{
+    atomic_write_file, default_app_data_roots, get_data_dir, home_dir, now_unix_f64, pid_alive,
+    plugin_root,
+};
 use crate::translator;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -131,41 +135,30 @@ impl LsBackend for RealLsBackend {
     }
 }
 
-#[cfg(windows)]
-fn pid_alive(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> isize;
-        fn GetExitCodeProcess(hProcess: isize, lpExitCode: *mut u32) -> i32;
-        fn CloseHandle(hObject: isize) -> i32;
-    }
-    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
-    const STILL_ACTIVE: u32 = 259;
-    unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle == 0 {
-            return false;
-        }
-        let mut exit_code: u32 = 0;
-        let ok = GetExitCodeProcess(handle, &mut exit_code);
-        CloseHandle(handle);
-        ok != 0 && exit_code == STILL_ACTIVE
+pub fn invalidate_ls_cache() {
+    if let Ok(mut guard) = ls_cache().lock() {
+        guard.addr = None;
+        guard.csrf = None;
+        guard.ts = None;
     }
 }
 
-#[cfg(not(windows))]
-fn pid_alive(pid: u32) -> bool {
-    pid > 0 && PathBuf::from(format!("/proc/{pid}")).exists()
+fn has_env_ls() -> bool {
+    !env::var("ANTIGRAVITY_LS_ADDRESS")
+        .unwrap_or_default()
+        .trim()
+        .is_empty()
+        && !env::var("ANTIGRAVITY_CSRF_TOKEN")
+            .unwrap_or_default()
+            .trim()
+            .is_empty()
 }
 
 fn shared_rpc_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_millis(250))
+            .timeout_connect(Duration::from_millis(600))
             .timeout_read(Duration::from_secs(15))
             .timeout_write(Duration::from_secs(3))
             .build()
@@ -207,7 +200,7 @@ fn post_connect_json(
 fn probe_ls_endpoint(addr: &str, csrf: &str) -> bool {
     let Ok(health) = shared_rpc_agent()
         .get(&format!("http://{addr}/healthz"))
-        .timeout(Duration::from_millis(250))
+        .timeout(Duration::from_millis(600))
         .call()
     else {
         return false;
@@ -218,7 +211,7 @@ fn probe_ls_endpoint(addr: &str, csrf: &str) -> bool {
 
     let url = format!("http://{addr}/product.v1.ConversationService/GetConversation");
     let body = r#"{"conversationId":"00000000-0000-0000-0000-000000000000"}"#;
-    match post_connect_json(&url, csrf, body, Duration::from_millis(500)) {
+    match post_connect_json(&url, csrf, body, Duration::from_millis(800)) {
         Ok(_) => true,
         Err(RpcError::Http(code, _)) => code != 401 && code != 403,
         Err(RpcError::Transport(_)) => false,
@@ -228,12 +221,9 @@ fn probe_ls_endpoint(addr: &str, csrf: &str) -> bool {
 fn save_endpoint_hint(data_dir: Option<&Path>, addr: &str, csrf: &str) {
     let resolved = get_data_dir(data_dir);
     let path = resolved.join("ls_endpoint.json");
-    let tmp = resolved.join(format!("ls_endpoint.json.{}.tmp", std::process::id()));
     let payload = json!({ "addr": addr, "csrf": csrf, "ts": now_unix_f64() });
     if let Ok(s) = serde_json::to_string(&payload) {
-        if fs::write(&tmp, s.as_bytes()).is_ok() {
-            let _ = fs::rename(&tmp, &path);
-        }
+        let _ = atomic_write_file(&path, s.as_bytes());
     }
 }
 
@@ -313,8 +303,8 @@ pub fn find_language_server_info(
         let Ok(info) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };
-        if let Some(pid) = info.get("pid").and_then(|v| v.as_u64()) {
-            if !pid_alive(pid as u32) {
+        if let Some(pid) = info.get("pid").and_then(|v| v.as_i64()) {
+            if !pid_alive(pid) {
                 continue;
             }
         }
@@ -356,16 +346,9 @@ pub fn rpc_conversation(
 
     match post_connect_json(&url, &resolved_csrf, &body, Duration::from_secs(15)) {
         Ok(v) => Ok(v),
-        Err(RpcError::Transport(e)) => {
-            let has_env = !env::var("ANTIGRAVITY_LS_ADDRESS")
-                .unwrap_or_default()
-                .trim()
-                .is_empty()
-                && !env::var("ANTIGRAVITY_CSRF_TOKEN")
-                    .unwrap_or_default()
-                    .trim()
-                    .is_empty();
-            if !has_env {
+        Err(err @ (RpcError::Transport(_) | RpcError::Http(401 | 403, _))) => {
+            if !has_env_ls() {
+                invalidate_ls_cache();
                 if let Some((addr2, csrf2)) = find_language_server_info(true, None) {
                     if addr2 != resolved_addr || csrf2 != resolved_csrf {
                         let url2 = format!("http://{addr2}/product.v1.ConversationService/{method}");
@@ -373,7 +356,7 @@ pub fn rpc_conversation(
                     }
                 }
             }
-            Err(RpcError::Transport(e))
+            Err(err)
         }
         Err(other) => Err(other),
     }
@@ -457,9 +440,6 @@ pub fn stream_agent_state_snapshot(
             None => return json!({}),
         },
     };
-    let url = format!(
-        "http://{resolved_addr}/exa.language_server_pb.LanguageServerService/StreamAgentStateUpdates"
-    );
     let payload = json!({
         "conversationId": cid,
         "initialStepsPageBounds": {"startIndex": 0, "endIndexExclusive": 0},
@@ -475,38 +455,67 @@ pub fn stream_agent_state_snapshot(
     frame.extend_from_slice(&(raw_json.len() as u32).to_be_bytes());
     frame.extend_from_slice(&raw_json);
 
-    let Ok(resp) = shared_rpc_agent()
-        .post(&url)
-        .timeout(Duration::from_secs_f64(timeout_sec.max(0.2)))
-        .set("Content-Type", "application/connect+json")
-        .set("Connect-Protocol-Version", "1")
-        .set("x-antigravity-csrf-token", &resolved_csrf)
-        .set("x-codeium-csrf-token", &resolved_csrf)
-        .send_bytes(&frame)
-    else {
-        return json!({});
-    };
+    fn post_stream_once(
+        addr: &str,
+        csrf: &str,
+        frame: &[u8],
+        timeout: Duration,
+    ) -> Result<Value, Option<u16>> {
+        let url = format!(
+            "http://{addr}/exa.language_server_pb.LanguageServerService/StreamAgentStateUpdates"
+        );
+        let resp = match shared_rpc_agent()
+            .post(&url)
+            .timeout(timeout)
+            .set("Content-Type", "application/connect+json")
+            .set("Connect-Protocol-Version", "1")
+            .set("x-antigravity-csrf-token", csrf)
+            .set("x-codeium-csrf-token", csrf)
+            .send_bytes(frame)
+        {
+            Ok(r) => r,
+            Err(ureq::Error::Status(code, _)) => return Err(Some(code)),
+            Err(ureq::Error::Transport(_)) => return Err(None),
+        };
+        let mut reader = resp.into_reader();
+        let mut hdr = [0u8; 5];
+        if reader.read_exact(&mut hdr).is_err() {
+            return Ok(json!({}));
+        }
+        let flags = hdr[0];
+        let length = u32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]) as usize;
+        if flags != 0 || length == 0 || length > 8 * 1024 * 1024 {
+            return Ok(json!({}));
+        }
+        let mut body = vec![0u8; length];
+        if reader.read_exact(&mut body).is_err() {
+            return Ok(json!({}));
+        }
+        let Ok(obj) = serde_json::from_slice::<Value>(&body) else {
+            return Ok(json!({}));
+        };
+        match obj.get("update") {
+            Some(Value::Object(m)) => Ok(Value::Object(m.clone())),
+            _ => Ok(json!({})),
+        }
+    }
 
-    let mut reader = resp.into_reader();
-    let mut hdr = [0u8; 5];
-    if reader.read_exact(&mut hdr).is_err() {
-        return json!({});
-    }
-    let flags = hdr[0];
-    let length = u32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]) as usize;
-    if flags != 0 || length == 0 || length > 8 * 1024 * 1024 {
-        return json!({});
-    }
-    let mut body = vec![0u8; length];
-    if reader.read_exact(&mut body).is_err() {
-        return json!({});
-    }
-    let Ok(obj) = serde_json::from_slice::<Value>(&body) else {
-        return json!({});
-    };
-    match obj.get("update") {
-        Some(Value::Object(m)) => Value::Object(m.clone()),
-        _ => json!({}),
+    let timeout = Duration::from_secs_f64(timeout_sec.max(0.2));
+    match post_stream_once(&resolved_addr, &resolved_csrf, &frame, timeout) {
+        Ok(v) => v,
+        Err(status_opt)
+            if (status_opt.is_none() || matches!(status_opt, Some(401 | 403))) && !has_env_ls() =>
+        {
+            invalidate_ls_cache();
+            if let Some((addr2, csrf2)) = find_language_server_info(true, None) {
+                if addr2 != resolved_addr || csrf2 != resolved_csrf {
+                    return post_stream_once(&addr2, &csrf2, &frame, timeout)
+                        .unwrap_or_else(|_| json!({}));
+                }
+            }
+            json!({})
+        }
+        Err(_) => json!({}),
     }
 }
 
@@ -562,13 +571,23 @@ fn rpc_ls_service(
     };
     let url = format!("http://{resolved_addr}/exa.language_server_pb.LanguageServerService/{method}");
     let body = serde_json::to_string(payload.unwrap_or(&json!({}))).ok()?;
-    match post_connect_json(
-        &url,
-        &resolved_csrf,
-        &body,
-        Duration::from_secs_f64(timeout_sec.max(0.2)),
-    ) {
+    let timeout = Duration::from_secs_f64(timeout_sec.max(0.2));
+    match post_connect_json(&url, &resolved_csrf, &body, timeout) {
         Ok(Value::Object(m)) => Some(Value::Object(m)),
+        Err(RpcError::Transport(_) | RpcError::Http(401 | 403, _)) if !has_env_ls() => {
+            invalidate_ls_cache();
+            if let Some((addr2, csrf2)) = find_language_server_info(true, None) {
+                if addr2 != resolved_addr || csrf2 != resolved_csrf {
+                    let url2 = format!(
+                        "http://{addr2}/exa.language_server_pb.LanguageServerService/{method}"
+                    );
+                    if let Ok(Value::Object(m)) = post_connect_json(&url2, &csrf2, &body, timeout) {
+                        return Some(Value::Object(m));
+                    }
+                }
+            }
+            None
+        }
         _ => None,
     }
 }
@@ -633,6 +652,108 @@ pub fn list_cascade_trajectories(
     Some(out)
 }
 
+pub fn extract_side_question_ids(traj: &Value) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(ann) = traj.get("annotations").and_then(|v| v.as_object()) {
+        if let Some(arr) = ann.get("sideQuestionCascadeIds").and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    if seen.insert(s.to_string()) {
+                        ids.push(s.to_string());
+                    }
+                }
+            }
+        } else if let Some(s) = ann
+            .get("sideQuestionCascadeIds")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if seen.insert(s.to_string()) {
+                ids.push(s.to_string());
+            }
+        }
+        if let Some(titles) = ann.get("sideQuestionTitles").and_then(|v| v.as_object()) {
+            for k in titles.keys() {
+                let s = k.trim();
+                if !s.is_empty() && seen.insert(s.to_string()) {
+                    ids.push(s.to_string());
+                }
+            }
+        }
+    }
+    ids
+}
+
+pub fn extract_side_question_titles(traj: &Value) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    if let Some(titles) = traj
+        .get("annotations")
+        .and_then(|a| a.get("sideQuestionTitles"))
+        .and_then(|v| v.as_object())
+    {
+        for (k, v) in titles {
+            let sid = k.trim();
+            if sid.is_empty() {
+                continue;
+            }
+            if let Some(t) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                out.insert(sid.to_string(), t.to_string());
+            }
+        }
+    }
+    out
+}
+
+pub fn extract_parent_reference_cid(agent_state_update: &Value) -> Option<String> {
+    let refs = agent_state_update
+        .get("mainTrajectoryUpdate")
+        .and_then(|m| m.get("parentReferences"))
+        .and_then(|v| v.as_array())?;
+    let mut fallback: Option<String> = None;
+    for item in refs {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let cid = obj
+            .get("conversationId")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if cid.is_empty() {
+            continue;
+        }
+        let ref_type = obj
+            .get("referenceType")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if ref_type == "CORTEX_TRAJECTORY_REFERENCE_TYPE_FORK" {
+            return Some(cid.to_string());
+        }
+        if fallback.is_none() {
+            fallback = Some(cid.to_string());
+        }
+    }
+    fallback
+}
+
+pub fn trajectory_run_state(traj: &Value) -> &'static str {
+    match traj.get("status").and_then(|v| v.as_str()).unwrap_or("") {
+        "CASCADE_RUN_STATUS_RUNNING" => "RUN_STATE_RUNNING",
+        "CASCADE_RUN_STATUS_CANCELLING" => "RUN_STATE_CANCELLING",
+        _ => "RUN_STATE_IDLE",
+    }
+}
+
+pub fn trajectory_update_time(traj: &Value) -> &str {
+    traj.get("lastModifiedTime")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| traj.get("createdTime").and_then(|v| v.as_str()))
+        .unwrap_or("")
+}
+
 pub fn is_side_question_trajectory(traj: &Value) -> bool {
     traj.get("trajectoryType").and_then(|v| v.as_str())
         == Some("CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION")
@@ -669,18 +790,8 @@ pub fn trajectory_to_conversation(cid: &str, traj: &Value) -> Value {
             meta.insert("createTime".into(), ct.clone());
         }
     }
-    let raw_status = traj.get("status").and_then(|v| v.as_str()).unwrap_or("");
-    let run_state = match raw_status {
-        "CASCADE_RUN_STATUS_RUNNING" => "RUN_STATE_RUNNING",
-        "CASCADE_RUN_STATUS_CANCELLING" => "RUN_STATE_CANCELLING",
-        _ => "RUN_STATE_IDLE",
-    };
-    let update_time = traj
-        .get("lastModifiedTime")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .or_else(|| traj.get("createdTime").and_then(|v| v.as_str()))
-        .unwrap_or("");
+    let run_state = trajectory_run_state(traj);
+    let update_time = trajectory_update_time(traj);
     json!({
         "id": cid,
         "metadata": meta,
@@ -705,7 +816,7 @@ pub fn trajectories_to_conversations(
     let Some(map) = trajectories else {
         return Vec::new();
     };
-    let mut items: Vec<(String, Value)> = Vec::new();
+    let mut items: Vec<(f64, String, Value)> = Vec::new();
     for (cid, traj) in map {
         if cid.is_empty() || !traj.is_object() || is_side_question_trajectory(traj) {
             continue;
@@ -729,10 +840,15 @@ pub fn trajectories_to_conversations(
             .or_else(|| traj.get("createdTime").and_then(|v| v.as_str()))
             .unwrap_or("")
             .to_string();
-        items.push((sort_key, conv));
+        let sort_ts = parse_iso_ts(&sort_key);
+        items.push((sort_ts, sort_key, conv));
     }
-    items.sort_by(|a, b| b.0.cmp(&a.0));
-    items.into_iter().take(limit).map(|(_, c)| c).collect()
+    items.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.1.cmp(&a.1))
+    });
+    items.into_iter().take(limit).map(|(_, _, c)| c).collect()
 }
 
 fn norm_key(p: &Path) -> String {
@@ -752,22 +868,17 @@ fn notify_endpoint_paths(data_dir: Option<&Path>) -> Vec<PathBuf> {
     let resolved = get_data_dir(data_dir);
     let mut candidates = vec![resolved.join("notify_endpoint.json")];
     let default_root_data = plugin_root().join("data");
-    let default_plugin_data = home_dir().map(|h| {
-        h.join(".gemini")
-            .join("antigravity")
-            .join("plugin_data")
-            .join("conversation-monitor")
-    });
+    let default_plugin_dirs: Vec<PathBuf> = default_app_data_roots()
+        .into_iter()
+        .map(|r| r.join("plugin_data").join("conversation-monitor"))
+        .collect();
 
     let rk = norm_key(&resolved);
     let matches_default = rk == norm_key(&default_root_data)
-        || default_plugin_data
-            .as_ref()
-            .map(|dp| rk == norm_key(dp))
-            .unwrap_or(false);
+        || default_plugin_dirs.iter().any(|dp| rk == norm_key(dp));
     if matches_default {
         candidates.push(default_root_data.join("notify_endpoint.json"));
-        if let Some(dp) = default_plugin_data {
+        for dp in default_plugin_dirs {
             candidates.push(dp.join("notify_endpoint.json"));
         }
     }
@@ -797,13 +908,7 @@ pub fn save_notify_port(data_dir: &Path, port: u16) {
         return;
     };
     for path in notify_endpoint_paths(Some(data_dir)) {
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let tmp = path.with_file_name(format!("notify_endpoint.json.{}.tmp", std::process::id()));
-        if fs::write(&tmp, &bytes).is_ok() {
-            let _ = fs::rename(&tmp, &path);
-        }
+        let _ = atomic_write_file(&path, &bytes);
     }
 }
 
@@ -833,6 +938,11 @@ pub fn send_hook_wakeup(data_dir: &Path, event_payload: &Value, timeout_sec: f64
         let Ok(info) = serde_json::from_str::<Value>(&content) else {
             continue;
         };
+        if let Some(pid) = info.get("pid").and_then(|v| v.as_i64()) {
+            if pid > 0 && !pid_alive(pid) {
+                continue;
+            }
+        }
         let port_u64 = info.get("port").and_then(|v| v.as_u64()).unwrap_or(0);
         if port_u64 == 0 || port_u64 > 65535 {
             continue;

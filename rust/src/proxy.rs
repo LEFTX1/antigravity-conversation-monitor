@@ -1,6 +1,20 @@
 use std::env;
 use std::time::Duration;
 
+fn normalize_proxy_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        let lower = scheme.to_ascii_lowercase();
+        if lower == "socks5h" {
+            return format!("socks5://{rest}");
+        }
+        if lower == "socks4a" {
+            return format!("socks4://{rest}");
+        }
+    }
+    trimmed.to_string()
+}
+
 pub fn parse_win_proxy_server(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -8,7 +22,7 @@ pub fn parse_win_proxy_server(raw: &str) -> Option<String> {
     }
     if !trimmed.contains('=') {
         return Some(if trimmed.contains("://") {
-            trimmed.to_string()
+            normalize_proxy_url(trimmed)
         } else {
             format!("http://{trimmed}")
         });
@@ -26,19 +40,19 @@ pub fn parse_win_proxy_server(raw: &str) -> Option<String> {
         }
         if scheme == "https" {
             return Some(if addr.contains("://") {
-                addr.to_string()
+                normalize_proxy_url(addr)
             } else {
                 format!("http://{addr}")
             });
         } else if scheme == "http" {
             http_proxy = Some(if addr.contains("://") {
-                addr.to_string()
+                normalize_proxy_url(addr)
             } else {
                 format!("http://{addr}")
             });
         } else if scheme.starts_with("socks") && socks_proxy.is_none() {
             socks_proxy = Some(if addr.contains("://") {
-                addr.to_string()
+                normalize_proxy_url(addr)
             } else {
                 format!("socks5://{addr}")
             });
@@ -135,7 +149,7 @@ pub fn resolve_external_proxy() -> Option<String> {
         if let Ok(val) = env::var(key) {
             let trimmed = val.trim();
             if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
+                return Some(normalize_proxy_url(trimmed));
             }
         }
     }

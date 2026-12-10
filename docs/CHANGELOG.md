@@ -2,6 +2,25 @@
 
 All notable changes to `antigravity-conversation-monitor` are documented in this file.
 
+## [2.4.0] - 2026-12-10
+
+### Added & Changed
+- **侧边对话运行联动主对话自动置顶与 🟢 状态强化**：当主对话刚被客户端原生机制取消置顶而新 `/btw` 侧边对话紧接启动运行时，根据 `side_inputs` 新输入时间戳自动识别新轮次并立即为主对话恢复置顶与 `🟢` 绿标，同时继续尊重用户运行中手动取消置顶。
+- **全新暗色/浅色主题与弹簧交互界面**：升级 `ui/app.html`（`theme_mode` 持久化、弹簧微交互、展开列表、排版优化与 0 硬编码色值）。
+
+### Fixed & Refactored
+- **插件 Logo 修复与规范对齐**：恢复根目录 `assets/logo.svg` 并更新 `plugin.json`（含 `suggestedPrompts` 精简至 3 项，满足 `agy plugin validate --strict` 零警告）。
+- **清理私有热重载 RPC**：移除 `main.rs` / `updater.rs` / 安装脚本中的 `RefreshMcpServers` 私有 RPC 调用，实现 0 编译警告构建。
+
+## [2.3.0] - 2026-12-09
+
+### Added
+- **支持对话内 `/btw` 侧边对话识别与状态聚合**：识别 `CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION` 轨迹（关联父对话 `annotations.sideQuestionCascadeIds` / `sideQuestionTitles` 与 `StreamAgentStateUpdates.mainTrajectoryUpdate.parentReferences` 兜底，同时解析 `sideQuestionView` 持久化草稿与侧边对话 Hook 事件），将 `/btw` 的运行/取消 🟢、后台任务 🔵、中断/队列待发/草稿 🟡 自动向上聚合至父对话置顶与标题圆点。
+- **看板与摘要明细升级**：看板 KPI 副标题新增 `/btw` 数量提示，展开列表中为存在 `/btw` 侧边对话的条目展示 `/btw 运行`/`/btw 中断`/`/btw 后台`/`/btw N` 胶囊、紧凑子行以及关键词检索，`format_summary_text` 同步汇报受 `/btw` 影响的对话。
+
+### Fixed
+- **侧边对话视图查看联动与安全还原**：补全侧边对话仅更新自身 `lastUserInputTime` 而不更新父对话 `lastUserViewTime` 时的自动置顶防误退逻辑；跳过对不可单独更新/查询的 `/btw` 轨迹执行 `UpdateConversation`/`GetConversation`（避免 404）。
+
 ## [2.2.0] - 2026-12-04
 
 ### Added

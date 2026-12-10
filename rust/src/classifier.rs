@@ -414,13 +414,18 @@ pub fn inspect_tail_interruption(
     let step_ts = if parsed_ts > 0.0 { parsed_ts } else { mtime };
 
     if last_type == "ERROR_MESSAGE" || (last_type == "PLANNER_RESPONSE" && last_status == "ERROR") {
-        let err_text = last
-            .get("error")
-            .or_else(|| last.get("content"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
-        let (reason, detail) = classify_interruption(err_text, "")?;
+        let extract_text = |v: Option<&Value>| -> String {
+            match v {
+                Some(Value::String(s)) => s.trim().to_string(),
+                Some(Value::Null) | None => String::new(),
+                Some(other) => other.to_string(),
+            }
+        };
+        let mut err_text = extract_text(last.get("error"));
+        if err_text.is_empty() {
+            err_text = extract_text(last.get("content"));
+        }
+        let (reason, detail) = classify_interruption(&err_text, "")?;
         return Some(TailInterruption {
             kind: "explicit".to_string(),
             reason: reason.to_string(),
@@ -468,6 +473,30 @@ pub fn inspect_tail_interruption(
         });
     }
     None
+}
+
+fn uuid_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+            .unwrap()
+    })
+}
+
+fn extract_draft_target_cid(raw_key: &str) -> Option<String> {
+    let key = raw_key.trim();
+    if key.is_empty() || key == "__home__" {
+        return None;
+    }
+    if key.starts_with("sideQuestionView") {
+        // Side-question view keys may embed the parent/side UUID (e.g. sideQuestionView:<parent>:<side>);
+        // bare "sideQuestionView" without a UUID cannot be attributed to a specific conversation.
+        return uuid_re()
+            .find_iter(key)
+            .last()
+            .map(|m| m.as_str().to_string());
+    }
+    Some(key.to_string())
 }
 
 fn extract_lexical_text(node: &Value, parts: &mut Vec<String>) -> bool {
@@ -550,16 +579,22 @@ pub fn read_persisted_input_drafts(app_storage_paths: &[PathBuf]) -> HashMap<Str
                     None => None,
                 };
                 if let Some(Value::Object(drafts_obj)) = raw_drafts_val {
-                    for (cid, entry) in drafts_obj {
-                        if cid.is_empty()
-                            || cid == "__home__"
-                            || cid.starts_with("sideQuestionView")
-                        {
+                    // Prefer direct conversation keys over sideQuestionView* keys when both map to the same CID.
+                    let mut side_entries = Vec::new();
+                    for (raw_cid, entry) in drafts_obj {
+                        let Some(cid) = extract_draft_target_cid(&raw_cid) else {
                             continue;
-                        }
+                        };
                         if let Some(preview) = draft_preview(&entry) {
-                            parsed_map.insert(cid, preview);
+                            if raw_cid.trim().starts_with("sideQuestionView") {
+                                side_entries.push((cid, preview));
+                            } else {
+                                parsed_map.insert(cid, preview);
+                            }
                         }
+                    }
+                    for (cid, preview) in side_entries {
+                        parsed_map.entry(cid).or_insert(preview);
                     }
                 }
             }
@@ -744,6 +779,14 @@ mod tests {
             "__home__": {
                 "editorStateJson": {"root": {"type": "root", "children": [{"type": "paragraph", "children": [{"type": "text", "text": "ignored"}]}]}},
                 "media": []
+            },
+            "sideQuestionView": {
+                "editorStateJson": {"root": {"type": "root", "children": [{"type": "paragraph", "children": [{"type": "text", "text": "bare ignored"}]}]}},
+                "media": []
+            },
+            "sideQuestionView:11111111-2222-3333-4444-555555555555:66666666-7777-8888-9999-000000000000": {
+                "editorStateJson": {"root": {"type": "root", "children": [{"type": "paragraph", "children": [{"type": "text", "text": "btw侧边草稿"}]}]}},
+                "media": []
             }
         });
         fs::write(
@@ -756,6 +799,23 @@ mod tests {
         assert_eq!(drafts.get("cid-media").unwrap(), "输入框中有未发送内容");
         assert!(!drafts.contains_key("cid-empty"));
         assert!(!drafts.contains_key("__home__"));
+        assert!(!drafts.contains_key("sideQuestionView"));
+        assert!(drafts
+            .get("66666666-7777-8888-9999-000000000000")
+            .unwrap()
+            .contains("btw侧边草稿"));
+
+        write_steps(vec![
+            serde_json::json!({"step_index": 7, "type": "ERROR_MESSAGE", "status": "DONE", "error": "", "content": "HTTP 429 Too Many Requests", "created_at": "2026-11-29T09:03:00Z"}),
+        ]);
+        let res_empty_err = inspect_tail_interruption(cid, &[tmp.clone()]).unwrap();
+        assert_eq!(res_empty_err.reason, "quota");
+
+        write_steps(vec![
+            serde_json::json!({"step_index": 8, "type": "ERROR_MESSAGE", "status": "DONE", "error": {"code": 503, "message": "service unavailable"}, "created_at": "2026-11-29T09:04:00Z"}),
+        ]);
+        let res_obj_err = inspect_tail_interruption(cid, &[tmp.clone()]).unwrap();
+        assert_eq!(res_obj_err.reason, "quota");
 
         let _ = fs::remove_dir_all(&tmp);
     }

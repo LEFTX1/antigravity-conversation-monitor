@@ -6,16 +6,8 @@ use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-type StateCacheEntry = (PathBuf, u64, SystemTime, MonitorState);
-
-fn state_mem_cache() -> &'static Mutex<Option<StateCacheEntry>> {
-    static C: OnceLock<Mutex<Option<StateCacheEntry>>> = OnceLock::new();
-    C.get_or_init(|| Mutex::new(None))
-}
 
 pub const LOG_MAX_BYTES: u64 = 512 * 1024;
 pub const STATE_TTL_SEC: f64 = 60.0;
@@ -141,20 +133,117 @@ pub fn default_app_storage_paths() -> Vec<PathBuf> {
     }
 }
 
+#[cfg(windows)]
+pub fn pid_alive(pid: i64) -> bool {
+    if pid <= 0 || pid > u32::MAX as i64 {
+        return false;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(
+            dwDesiredAccess: u32,
+            bInheritHandle: i32,
+            dwProcessId: u32,
+        ) -> *mut core::ffi::c_void;
+        fn GetExitCodeProcess(hProcess: *mut core::ffi::c_void, lpExitCode: *mut u32) -> i32;
+        fn CloseHandle(hObject: *mut core::ffi::c_void) -> i32;
+        fn GetLastError() -> u32;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const ERROR_ACCESS_DENIED: u32 = 5;
+    const STILL_ACTIVE: u32 = 259;
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32);
+        if handle.is_null() {
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        let mut exit_code: u32 = 0;
+        let ok = GetExitCodeProcess(handle, &mut exit_code);
+        CloseHandle(handle);
+        ok != 0 && exit_code == STILL_ACTIVE
+    }
+}
+
+#[cfg(unix)]
+pub fn pid_alive(pid: i64) -> bool {
+    if pid <= 0 || pid > i32::MAX as i64 {
+        return false;
+    }
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    let rc = unsafe { kill(pid as i32, 0) };
+    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(1)
+}
+
+#[cfg(not(any(windows, unix)))]
+pub fn pid_alive(pid: i64) -> bool {
+    pid > 0
+}
+
+pub fn atomic_write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let fname = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let tmp = path.with_file_name(format!("{fname}.{}.tmp", std::process::id()));
+    if let Err(e) = fs::write(&tmp, bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    let mut last_err = None;
+    for attempt in 0..5u32 {
+        match fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 4 {
+                    thread::sleep(Duration::from_millis(20 * u64::from(attempt + 1)));
+                }
+            }
+        }
+    }
+    let _ = fs::remove_file(&tmp);
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("atomic rename failed")))
+}
+
 pub fn get_data_dir(explicit_dir: Option<&Path>) -> PathBuf {
-    let resolved = if let Some(d) = explicit_dir {
+    let resolved = if let Some(d) = explicit_dir.filter(|p| !p.as_os_str().is_empty()) {
         d.to_path_buf()
     } else if let Ok(env_dir) = env::var("PLUGIN_DATA") {
-        if !env_dir.trim().is_empty() {
-            PathBuf::from(env_dir)
+        let trimmed = env_dir.trim();
+        if !trimmed.is_empty() {
+            PathBuf::from(trimmed)
         } else {
-            plugin_root().join("data")
+            detect_default_data_dir()
         }
     } else {
-        plugin_root().join("data")
+        detect_default_data_dir()
     };
     let _ = fs::create_dir_all(&resolved);
     resolved
+}
+
+fn detect_default_data_dir() -> PathBuf {
+    let roots = default_app_data_roots();
+    let mut existing_dir: Option<PathBuf> = None;
+    for root in &roots {
+        let candidate = root.join("plugin_data").join("conversation-monitor");
+        if candidate.join("state.json").is_file() || candidate.join("notify_endpoint.json").is_file()
+        {
+            return candidate;
+        }
+        if existing_dir.is_none() && candidate.is_dir() {
+            existing_dir = Some(candidate);
+        }
+    }
+    if let Some(dir) = existing_dir {
+        return dir;
+    }
+    plugin_root().join("data")
 }
 
 pub fn log_msg(data_dir: &Path, msg: &str) {
@@ -252,7 +341,11 @@ pub fn acquire_state_lock(data_dir: &Path, timeout_sec: f64) -> Option<StateLock
         thread::sleep(Duration::from_millis(50));
     }
 
-    Some(StateLockGuard { file, locked })
+    if locked {
+        Some(StateLockGuard { file, locked })
+    } else {
+        None
+    }
 }
 
 #[cfg(windows)]
@@ -309,6 +402,19 @@ fn try_lock_file(file: &File) -> bool {
     unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) == 0 }
 }
 
+fn default_theme_mode() -> String {
+    "auto".to_string()
+}
+
+pub fn normalize_theme_mode(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" | "system" | "host" => Some("auto"),
+        "dark" | "night" => Some("dark"),
+        "light" | "day" => Some("light"),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MonitorConfig {
     pub auto_pin: bool,
@@ -322,6 +428,8 @@ pub struct MonitorConfig {
     pub task_symbol: String,
     pub auto_translate: bool,
     pub poll_interval: f64,
+    #[serde(default = "default_theme_mode")]
+    pub theme_mode: String,
 }
 
 impl Default for MonitorConfig {
@@ -338,6 +446,7 @@ impl Default for MonitorConfig {
             task_symbol: "🔵".to_string(),
             auto_translate: true,
             poll_interval: DEFAULT_ACTIVE_POLL_SEC,
+            theme_mode: default_theme_mode(),
         }
     }
 }
@@ -402,24 +511,10 @@ fn parse_value_map(v: Option<&Value>) -> BTreeMap<String, Value> {
 
 pub fn load_state(data_dir: &Path) -> MonitorState {
     let state_path = data_dir.join("state.json");
-    let meta = match fs::metadata(&state_path) {
-        Ok(m) => m,
-        Err(_) => return MonitorState::default(),
-    };
-    let sz = meta.len();
-    let mt = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-    if let Ok(g) = state_mem_cache().lock() {
-        if let Some((ref p, csz, cmt, ref st)) = *g {
-            if *p == state_path && csz == sz && cmt == mt {
-                return st.clone();
-            }
-        }
+    if !state_path.exists() {
+        return MonitorState::default();
     }
-    let st = load_state_uncached(data_dir, &state_path);
-    if let Ok(mut g) = state_mem_cache().lock() {
-        *g = Some((state_path, sz, mt, st.clone()));
-    }
-    st
+    load_state_uncached(data_dir, &state_path)
 }
 
 fn load_state_uncached(data_dir: &Path, state_path: &Path) -> MonitorState {
@@ -464,6 +559,11 @@ fn load_state_uncached(data_dir: &Path, state_path: &Path) -> MonitorState {
             state.config.task_symbol = s.to_string();
         }
         state.config.auto_translate = as_bool_or(cfg_obj.get("auto_translate"), def.auto_translate);
+        if let Some(s) = cfg_obj.get("theme_mode").and_then(|v| v.as_str()) {
+            if let Some(norm) = normalize_theme_mode(s) {
+                state.config.theme_mode = norm.to_string();
+            }
+        }
 
         let raw_poll = cfg_obj
             .get("poll_interval")
@@ -532,16 +632,11 @@ pub fn state_digest(state: &MonitorState) -> String {
 }
 
 pub fn save_state(data_dir: &Path, state: &MonitorState) {
-    let _ = fs::create_dir_all(data_dir);
     let state_path = data_dir.join("state.json");
-    let tmp_path = data_dir.join(format!("state.json.{}.tmp", std::process::id()));
     if let Ok(json_str) = serde_json::to_string_pretty(state) {
-        if fs::write(&tmp_path, json_str.as_bytes()).is_ok() {
-            let _ = fs::rename(&tmp_path, &state_path);
+        if let Err(e) = atomic_write_file(&state_path, json_str.as_bytes()) {
+            log_msg(data_dir, &format!("Failed to save state.json: {e}"));
         }
-    }
-    if let Ok(mut g) = state_mem_cache().lock() {
-        *g = None;
     }
 }
 

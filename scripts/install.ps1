@@ -34,7 +34,7 @@ try {
         }
     }
 
-    $Dirs = @("bin", "docs", "rust", "scripts", "skills", "ui")
+    $Dirs = @("assets", "bin", "docs", "rust", "scripts", "skills", "ui")
     foreach ($d in $Dirs) {
         $srcSub = Join-Path $SourceRoot $d
         if (Test-Path $srcSub) {
@@ -48,41 +48,18 @@ try {
 
     Write-Host "    Installed plugin files to: $TargetDir" -ForegroundColor Green
 
-    $Refreshed = $false
-    try {
-        $LsAddr = $env:ANTIGRAVITY_LS_ADDRESS
-        $LsCsrf = $env:ANTIGRAVITY_CSRF_TOKEN
-        if (-not $LsAddr -or -not $LsCsrf) {
-            foreach ($sub in @("antigravity", "antigravity-ide")) {
-                $dDir = Join-Path $env:USERPROFILE ".gemini\$sub\daemon"
-                if (Test-Path $dDir) {
-                    $latest = Get-ChildItem $dDir -Filter "*.json" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-                    if ($latest) {
-                        $dInfo = Get-Content $latest.FullName -Raw | ConvertFrom-Json
-                        if ($dInfo.httpPort -and $dInfo.csrfToken -and (Get-Process -Id ([int]$dInfo.pid) -ErrorAction SilentlyContinue)) {
-                            $LsAddr = "127.0.0.1:$($dInfo.httpPort)"
-                            $LsCsrf = "$($dInfo.csrfToken)"
-                            break
-                        }
-                    }
-                }
-            }
-        }
-        if ($LsAddr -and $LsCsrf) {
-            $LsAddr = $LsAddr -replace '^localhost:', '127.0.0.1:'
-            Invoke-RestMethod -Uri "http://$LsAddr/exa.language_server_pb.LanguageServerService/RefreshMcpServers" -Method Post -Headers @{ "Content-Type" = "application/json"; "x-codeium-csrf-token" = $LsCsrf } -Body '{"serverName":"conversation-monitor_status"}' -TimeoutSec 3 | Out-Null
-            $Refreshed = $true
-            Write-Host "    Triggered Antigravity MCP hot-reload (conversation-monitor_status)." -ForegroundColor Green
-        }
-    } catch {}
-
     $BinPath = Join-Path $TargetDir "bin\conversation-monitor.exe"
-    if (-not (Test-Path $BinPath) -and (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    if (Get-Command cargo -ErrorAction SilentlyContinue) {
         Write-Host "    Building Rust binary via cargo build --release ..."
         Push-Location $TargetDir
         cargo build --release --manifest-path rust/Cargo.toml
         if ($LASTEXITCODE -eq 0 -and (Test-Path "rust\target\release\conversation-monitor.exe")) {
             New-Item -ItemType Directory -Force -Path "bin" | Out-Null
+            if (Test-Path $BinPath) {
+                $OldBin = "$BinPath.old"
+                Remove-Item -Path $OldBin -Force -ErrorAction SilentlyContinue
+                try { Move-Item -Path $BinPath -Destination $OldBin -Force } catch {}
+            }
             Copy-Item "rust\target\release\conversation-monitor.exe" $BinPath -Force
         }
         Pop-Location
@@ -95,11 +72,7 @@ try {
 
     Write-Host ""
     Write-Host "Done! Next steps / 下一步：" -ForegroundColor Cyan
-    if ($Refreshed) {
-        Write-Host "  1. MCP server reloaded automatically; reopen '对话状态监控' panel if it is currently open."
-    } else {
-        Write-Host "  1. Restart Antigravity (or toggle the plugin in Customizations > Installed)."
-    }
+    Write-Host "  1. Restart Antigravity (or toggle the plugin in Customizations > Installed)."
     Write-Host "  2. Ask Antigravity: '打开对话状态监控面板' or open '对话状态监控' from the sidebar."
     Write-Host "  3. Existing local state (if any) was preserved."
 }

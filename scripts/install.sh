@@ -38,7 +38,7 @@ for f in plugin.json README.md LICENSE mcp_config.json hooks.json; do
   fi
 done
 
-for d in bin docs rust scripts skills ui; do
+for d in assets bin docs rust scripts skills ui; do
   if [ -d "${SRC_DIR}/${d}" ]; then
     rm -rf "${TARGET_DIR:?}/${d}"
     cp -R "${SRC_DIR}/${d}" "${TARGET_DIR}/${d}"
@@ -47,26 +47,13 @@ done
 
 echo "    Installed plugin files to: ${TARGET_DIR}"
 
-REFRESHED=0
-if [ -n "${ANTIGRAVITY_LS_ADDRESS:-}" ] && [ -n "${ANTIGRAVITY_CSRF_TOKEN:-}" ] && command -v curl >/dev/null 2>&1; then
-  LS_ADDR="${ANTIGRAVITY_LS_ADDRESS/localhost:/127.0.0.1:}"
-  if curl -sf --max-time 3 -H "Content-Type: application/json" -H "x-codeium-csrf-token: ${ANTIGRAVITY_CSRF_TOKEN}" -d '{"serverName":"conversation-monitor_status"}' "http://${LS_ADDR}/exa.language_server_pb.LanguageServerService/RefreshMcpServers" >/dev/null 2>&1; then
-    REFRESHED=1
-    echo "    Triggered Antigravity MCP hot-reload (conversation-monitor_status)."
-  fi
-fi
-
-if [ ! -x "${TARGET_DIR}/bin/conversation-monitor" ] && command -v cargo >/dev/null 2>&1; then
+if command -v cargo >/dev/null 2>&1; then
   echo "    Building native binary via cargo build --release ..."
   (cd "${TARGET_DIR}" && cargo build --release --manifest-path rust/Cargo.toml && mkdir -p bin && cp -f rust/target/release/conversation-monitor bin/conversation-monitor)
 fi
 
 echo ""
 echo "Done! Next steps / 下一步："
-if [ "${REFRESHED}" -eq 1 ]; then
-  echo "  1. MCP server reloaded automatically; reopen '对话状态监控' panel if it is currently open."
-else
-  echo "  1. Restart Antigravity (or toggle the plugin in Customizations > Installed)."
-fi
+echo "  1. Restart Antigravity (or toggle the plugin in Customizations > Installed)."
 echo "  2. Ask Antigravity: '打开对话状态监控面板' or open '对话状态监控' from the sidebar."
 echo "  3. Existing local state (if any) was preserved."

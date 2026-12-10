@@ -1,5 +1,5 @@
 use crate::classifier::strip_status_badges;
-use crate::config::{home_dir, log_msg};
+use crate::config::{atomic_write_file, home_dir, log_msg};
 use crate::proxy::build_external_agent;
 use regex::Regex;
 use serde_json::Value;
@@ -134,18 +134,9 @@ fn read_json_dict(path: &Path) -> BTreeMap<String, String> {
 }
 
 pub fn save_translation_cache(data_dir: &Path, cache: &BTreeMap<String, String>) {
-    let _ = fs::create_dir_all(data_dir);
     let path = data_dir.join(TRANSLATION_CACHE_FILENAME);
-    let tmp = data_dir.join(format!(
-        "{TRANSLATION_CACHE_FILENAME}.{}.tmp",
-        std::process::id()
-    ));
     if let Ok(text) = serde_json::to_string_pretty(cache) {
-        if fs::write(&tmp, text.as_bytes()).is_ok() {
-            let _ = fs::rename(&tmp, &path);
-        } else {
-            let _ = fs::remove_file(&tmp);
-        }
+        let _ = atomic_write_file(&path, text.as_bytes());
     }
 }
 

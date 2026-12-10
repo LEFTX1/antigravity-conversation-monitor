@@ -1,4 +1,4 @@
-use crate::config::{home_dir, log_msg, now_unix_f64, plugin_root};
+use crate::config::{atomic_write_file, log_msg, now_unix_f64, plugin_root};
 use crate::proxy::build_external_agent;
 use regex::Regex;
 use serde_json::{json, Map, Value};
@@ -7,9 +7,9 @@ use std::env;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::OnceLock;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 use zip::ZipArchive;
 
 pub const DEFAULT_REPO_SLUG: &str = "LEFTX1/antigravity-conversation-monitor";
@@ -25,8 +25,8 @@ const MANAGED_TOP_FILES: &[&str] = &[
     "mcp_config.json",
     "hooks.json",
 ];
-const MANAGED_DIRS: &[&str] = &["bin", "docs", "rust", "scripts", "skills", "ui"];
-const STALE_PRUNE_EXTS: &[&str] = &[".py", ".js", ".css", ".html", ".md", ".svg", ".json", ".exe"];
+const MANAGED_DIRS: &[&str] = &["assets", "bin", "docs", "rust", "scripts", "skills", "ui"];
+const STALE_PRUNE_EXTS: &[&str] = &[".py", ".js", ".css", ".html", ".md", ".svg", ".json"];
 
 fn semver_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -108,173 +108,7 @@ pub fn read_local_manifest(root: &Path) -> Map<String, Value> {
 }
 
 pub fn boot_version() -> &'static str {
-    static BOOT: OnceLock<String> = OnceLock::new();
-    BOOT.get_or_init(|| {
-        read_local_manifest(&plugin_root())
-            .get("version")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_string()
-    })
-}
-
-#[cfg(windows)]
-fn pid_alive(pid: i64) -> bool {
-    if pid <= 0 || pid > u32::MAX as i64 {
-        return false;
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> *mut core::ffi::c_void;
-        fn GetExitCodeProcess(hProcess: *mut core::ffi::c_void, lpExitCode: *mut u32) -> i32;
-        fn CloseHandle(hObject: *mut core::ffi::c_void) -> i32;
-        fn GetLastError() -> u32;
-    }
-    unsafe {
-        let handle = OpenProcess(0x1000, 0, pid as u32);
-        if handle.is_null() {
-            return GetLastError() == 5;
-        }
-        let mut exit_code: u32 = 0;
-        let ok = GetExitCodeProcess(handle, &mut exit_code);
-        CloseHandle(handle);
-        ok != 0 && exit_code == 259
-    }
-}
-
-#[cfg(unix)]
-fn pid_alive(pid: i64) -> bool {
-    if pid <= 0 || pid > i32::MAX as i64 {
-        return false;
-    }
-    extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
-    }
-    let rc = unsafe { kill(pid as i32, 0) };
-    rc == 0 || io::Error::last_os_error().raw_os_error() == Some(1)
-}
-
-fn discover_ls_endpoint(data_dir: Option<&Path>) -> Option<(String, String)> {
-    let mut candidates: Vec<(String, String)> = Vec::new();
-    let env_addr = env::var("ANTIGRAVITY_LS_ADDRESS")
-        .unwrap_or_default()
-        .trim()
-        .replace("localhost:", "127.0.0.1:");
-    let env_csrf = env::var("ANTIGRAVITY_CSRF_TOKEN")
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    if !env_addr.is_empty() && !env_csrf.is_empty() {
-        candidates.push((env_addr, env_csrf));
-    }
-
-    if let Some(dd) = data_dir {
-        let hint_path = dd.join("ls_endpoint.json");
-        if let Ok(raw) = fs::read_to_string(hint_path) {
-            if let Ok(hint) = serde_json::from_str::<Value>(&raw) {
-                let h_addr = hint
-                    .get("addr")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .replace("localhost:", "127.0.0.1:");
-                let h_csrf = hint
-                    .get("csrf")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                if !h_addr.is_empty() && !h_csrf.is_empty() {
-                    candidates.push((h_addr, h_csrf));
-                }
-            }
-        }
-    }
-
-    if let Some(home) = home_dir() {
-        let mut daemon_files: Vec<(SystemTime, PathBuf)> = Vec::new();
-        for sub in ["antigravity", "antigravity-ide"] {
-            let ddir = home.join(".gemini").join(sub).join("daemon");
-            if let Ok(entries) = fs::read_dir(ddir) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if p.extension().and_then(|s| s.to_str()) == Some("json") {
-                        let mtime = entry
-                            .metadata()
-                            .and_then(|m| m.modified())
-                            .unwrap_or(SystemTime::UNIX_EPOCH);
-                        daemon_files.push((mtime, p));
-                    }
-                }
-            }
-        }
-        daemon_files.sort_by(|a, b| b.0.cmp(&a.0));
-        for (_, fp) in daemon_files.into_iter().take(12) {
-            if let Ok(raw) = fs::read_to_string(fp) {
-                if let Ok(info) = serde_json::from_str::<Value>(&raw) {
-                    let port = info.get("httpPort").and_then(|v| v.as_u64());
-                    let csrf = info.get("csrfToken").and_then(|v| v.as_str());
-                    let pid = info.get("pid").and_then(|v| v.as_i64()).unwrap_or(-1);
-                    if let (Some(port), Some(csrf)) = (port, csrf) {
-                        if !csrf.is_empty() && pid_alive(pid) {
-                            candidates.push((format!("127.0.0.1:{port}"), csrf.to_string()));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_millis(600))
-        .build();
-    let mut seen = HashSet::new();
-    for (addr, csrf) in candidates {
-        if !seen.insert((addr.clone(), csrf.clone())) {
-            continue;
-        }
-        if let Ok(resp) = agent.get(&format!("http://{addr}/healthz")).call() {
-            if resp.status() == 200 {
-                return Some((addr, csrf));
-            }
-        }
-    }
-    None
-}
-
-pub fn schedule_mcp_server_refresh(
-    server_name: &str,
-    data_dir: Option<&Path>,
-    delay_sec: f64,
-) -> bool {
-    let Some((addr, csrf)) = discover_ls_endpoint(data_dir) else {
-        return false;
-    };
-    let Ok(exe) = env::current_exe() else {
-        return false;
-    };
-    let mut cmd = Command::new(exe);
-    cmd.args([
-        "--delayed-refresh",
-        &format!("{:.2}", delay_sec.max(0.1)),
-        &addr,
-        &csrf,
-        server_name,
-    ])
-    .stdin(Stdio::null())
-    .stdout(Stdio::null())
-    .stderr(Stdio::null());
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        cmd.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
-    }
-    cmd.spawn().is_ok()
+    env!("CARGO_PKG_VERSION")
 }
 
 pub fn extract_changelog_section(changelog_text: &str, target_version: &str) -> String {
@@ -404,15 +238,9 @@ fn read_cache(data_dir: &Path) -> Map<String, Value> {
 }
 
 fn write_cache(data_dir: &Path, payload: &Value) {
-    let _ = fs::create_dir_all(data_dir);
     let path = data_dir.join(UPDATE_CACHE_FILENAME);
-    let tmp = data_dir.join(format!("{UPDATE_CACHE_FILENAME}.{}.tmp", std::process::id()));
     if let Ok(text) = serde_json::to_string_pretty(payload) {
-        if fs::write(&tmp, text.as_bytes()).is_ok() {
-            let _ = fs::rename(&tmp, &path);
-        } else {
-            let _ = fs::remove_file(&tmp);
-        }
+        let _ = atomic_write_file(&path, text.as_bytes());
     }
 }
 
@@ -639,13 +467,18 @@ where
                 .unwrap_or(false)
                 && cached_cur_ver == local_ver
                 && pending_ver.is_empty();
+            let has_pending_restart = !pending_ver.is_empty();
             json!({
                 "ok": false,
-                "current_version": local_ver,
-                "latest_version": if !pending_ver.is_empty() { pending_ver } else { fallback_latest },
+                "current_version": if has_pending_restart {
+                    effective_boot.as_deref().filter(|s| !s.is_empty()).unwrap_or(&local_ver)
+                } else {
+                    &local_ver
+                },
+                "latest_version": if has_pending_restart { &pending_ver } else { &fallback_latest },
                 "has_update": fallback_has,
-                "restart_required": false,
-                "pending_restart_version": "",
+                "restart_required": has_pending_restart,
+                "pending_restart_version": if has_pending_restart { pending_ver.as_str() } else { "" },
                 "checked_at_ms": cached.get("checked_at_ms").and_then(|v| v.as_i64()).unwrap_or((now * 1000.0) as i64),
                 "repo_url": repo_url,
                 "release_url": release_url,
@@ -671,15 +504,20 @@ fn safe_extract_zip(zip_path: &Path, dest_dir: &Path) -> Result<PathBuf, String>
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
         let name = entry.name().to_string();
-        let rel = Path::new(&name);
+        let Some(rel) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+            return Err(format!("不安全的压缩包路径: {name}"));
+        };
         if rel.is_absolute()
-            || rel
-                .components()
-                .any(|c| matches!(c, Component::ParentDir | Component::Prefix(_)))
+            || rel.components().any(|c| {
+                matches!(
+                    c,
+                    Component::ParentDir | Component::Prefix(_) | Component::RootDir
+                )
+            })
         {
             return Err(format!("不安全的压缩包路径: {name}"));
         }
-        let target = dest_dir.join(rel);
+        let target = dest_dir.join(&rel);
         if entry.is_dir() {
             fs::create_dir_all(&target).map_err(|e| e.to_string())?;
         } else {
@@ -789,6 +627,50 @@ fn sync_managed_tree(src_root: &Path, dst_root: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn rebuild_native_binary_if_possible(root: &Path) -> Result<bool, String> {
+    let manifest_path = root.join("rust").join("Cargo.toml");
+    if !manifest_path.is_file() {
+        return Ok(false);
+    }
+    let mut check_cargo = Command::new("cargo");
+    check_cargo.arg("--version");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        check_cargo.creation_flags(0x0800_0000);
+    }
+    if !check_cargo.output().map(|o| o.status.success()).unwrap_or(false) {
+        return Ok(false);
+    }
+    let mut build_cmd = Command::new("cargo");
+    build_cmd
+        .args(["build", "--release", "--manifest-path"])
+        .arg(&manifest_path)
+        .current_dir(root);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        build_cmd.creation_flags(0x0800_0000);
+    }
+    let out = build_cmd.output().map_err(|e| format!("cargo build 执行失败: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("cargo build 失败: {}", stderr.trim()));
+    }
+    let exe_name = if cfg!(windows) {
+        "conversation-monitor.exe"
+    } else {
+        "conversation-monitor"
+    };
+    let built = root.join("rust").join("target").join("release").join(exe_name);
+    if !built.is_file() {
+        return Err(format!("未找到编译产物: {}", built.display()));
+    }
+    let dst = root.join("bin").join(exe_name);
+    atomic_copy_file(&built, &dst).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 pub fn apply_plugin_update_with<D, R>(
     data_dir: &Path,
     timeout_sec: f64,
@@ -813,8 +695,18 @@ where
     let repo_url = format!("https://github.com/{slug}");
     let cmds = commands_for_slug(&slug, DEFAULT_BRANCH);
     let is_git = root.join(".git").is_dir();
+    let git_available = is_git && {
+        let mut v_cmd = Command::new("git");
+        v_cmd.arg("--version");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            v_cmd.creation_flags(0x0800_0000);
+        }
+        v_cmd.output().map(|o| o.status.success()).unwrap_or(false)
+    };
 
-    if is_git {
+    if git_available {
         let mut st_cmd = Command::new("git");
         st_cmd.args([
             "-C",
@@ -910,6 +802,19 @@ where
         }
     }
 
+    if let Err(build_err) = rebuild_native_binary_if_possible(root) {
+        let err_msg = format!("更新文件已同步，但本地编译二进制失败：{build_err}");
+        log_msg(data_dir, &err_msg);
+        return json!({
+            "ok": false,
+            "needs_manual": true,
+            "current_version": prev_ver,
+            "repo_url": repo_url,
+            "commands": cmds,
+            "error": err_msg,
+        });
+    }
+
     let new_manifest = read_local_manifest(root);
     let new_ver = new_manifest
         .get("version")
@@ -988,8 +893,8 @@ pub fn apply_plugin_update(data_dir: &Path) -> Value {
         25.0,
         &root,
         default_download_file,
-        true,
-        |srv, dd| schedule_mcp_server_refresh(srv, dd, 0.6),
+        false,
+        |_, _| false,
     )
 }
 

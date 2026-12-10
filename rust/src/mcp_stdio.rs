@@ -1,5 +1,5 @@
 use crate::config::{
-    get_data_dir, load_state, log_msg, plugin_root, DEFAULT_ACTIVE_POLL_SEC,
+    get_data_dir, load_state, log_msg, plugin_root, MonitorConfig, DEFAULT_ACTIVE_POLL_SEC,
     DEFAULT_IDLE_POLL_SEC, SETTLE_POLL_SEC, UI_ACTIVE_WINDOW_SEC,
 };
 use crate::engine::{
@@ -73,9 +73,21 @@ impl SharedState {
 
     fn wait_wake(&self, timeout: Duration) {
         let (lock, cvar) = &self.wake_pair;
-        if let Ok(guard) = lock.lock() {
-            let (mut guard, _) = cvar.wait_timeout_while(guard, timeout, |w| !*w).unwrap();
-            *guard = false;
+        let guard = match lock.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let mut guard = match cvar.wait_timeout_while(guard, timeout, |w| !*w) {
+            Ok((g, _)) => g,
+            Err(poisoned) => poisoned.into_inner().0,
+        };
+        *guard = false;
+    }
+
+    fn clear_snapshot_cache(&self) {
+        if let Ok(mut g) = self.snapshot_cache.lock() {
+            g.data = None;
+            g.ts = None;
         }
     }
 
@@ -107,11 +119,27 @@ impl SharedState {
         snap
     }
 
+    fn patch_cached_config(&self, cfg: &MonitorConfig) -> Value {
+        if let Ok(mut g) = self.snapshot_cache.lock() {
+            if let Some(Value::Object(ref mut obj)) = g.data {
+                if let Ok(cfg_val) = serde_json::to_value(cfg) {
+                    obj.insert("config".into(), cfg_val);
+                }
+                return Value::Object(obj.clone());
+            }
+        }
+        self.refresh_snapshot(false, false)
+    }
+
     fn refresh_snapshot(&self, force_sync: bool, force_full: bool) -> Value {
         if force_sync {
-            sync_all(Some(&self.data_dir), None, None, false, None, force_full);
-            if let Some(cached) = get_cached_snapshot(&self.data_dir, 30.0) {
-                return self.adopt_snapshot(cached);
+            let res = sync_all(Some(&self.data_dir), None, None, false, None, force_full);
+            if res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+                if let Some(cached) = get_cached_snapshot(&self.data_dir, 30.0) {
+                    return self.adopt_snapshot(cached);
+                }
+            } else {
+                self.clear_snapshot_cache();
             }
         }
         let snap = get_snapshot(Some(&self.data_dir));
@@ -147,19 +175,39 @@ fn format_summary_text(snap: &Value) -> String {
     let intr_c = counts.and_then(|c| c.get("interrupted")).and_then(|v| v.as_u64()).unwrap_or(0);
     let tasks_c = counts.and_then(|c| c.get("tasks")).and_then(|v| v.as_u64()).unwrap_or(0);
     let pinned_c = counts.and_then(|c| c.get("pinned")).and_then(|v| v.as_u64()).unwrap_or(0);
+    let side_running_c = counts.and_then(|c| c.get("sideRunning")).and_then(|v| v.as_u64()).unwrap_or(0);
+    let side_intr_c = counts.and_then(|c| c.get("sideInterrupted")).and_then(|v| v.as_u64()).unwrap_or(0);
+    let side_tasks_c = counts.and_then(|c| c.get("sideTasks")).and_then(|v| v.as_u64()).unwrap_or(0);
     let empty_vec = Vec::new();
     let convs = snap
         .get("conversations")
         .and_then(|v| v.as_array())
         .unwrap_or(&empty_vec);
 
+    let mut side_parts = Vec::new();
+    if side_running_c > 0 {
+        side_parts.push(format!("运行中 {side_running_c}"));
+    }
+    if side_intr_c > 0 {
+        side_parts.push(format!("中断/待发 {side_intr_c}"));
+    }
+    if side_tasks_c > 0 {
+        side_parts.push(format!("后台 {side_tasks_c}"));
+    }
+    let side_suffix = if side_parts.is_empty() {
+        String::new()
+    } else {
+        format!("（含 /btw 侧边对话：{}）", side_parts.join("、"))
+    };
+
     let mut lines = vec![format!(
-        "对话状态监控：运行中 {running_c} 个，中断/待发 {intr_c} 个，后台任务 {tasks_c} 个，已置顶 {pinned_c} 个，共 {} 个对话。",
+        "对话状态监控：运行中 {running_c} 个，中断/待发 {intr_c} 个，后台任务 {tasks_c} 个，已置顶 {pinned_c} 个，共 {} 个对话。{side_suffix}",
         convs.len()
     )];
 
-    let label = |c: &Value| -> String {
-        c.get("title")
+    let label = |c: &Value, pred: fn(&Value) -> bool| -> String {
+        let base = c
+            .get("title")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
             .map(String::from)
@@ -170,14 +218,50 @@ fn format_summary_text(snap: &Value) -> String {
                     .chars()
                     .take(8)
                     .collect()
+            });
+        let side_names: Vec<String> = c
+            .get("sideQuestions")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter(|sq| pred(sq))
+                    .take(3)
+                    .map(|sq| {
+                        sq.get("title")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                            .map(String::from)
+                            .unwrap_or_else(|| {
+                                sq.get("id")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .chars()
+                                    .take(8)
+                                    .collect()
+                            })
+                    })
+                    .collect()
             })
+            .unwrap_or_default();
+        if side_names.is_empty() {
+            base
+        } else {
+            format!("{base}（含 /btw：{}）", side_names.join("、"))
+        }
     };
 
     let running_titles: Vec<String> = convs
         .iter()
         .filter(|c| c.get("runState").and_then(|v| v.as_str()) == Some("RUN_STATE_RUNNING"))
         .take(8)
-        .map(label)
+        .map(|c| {
+            label(c, |sq| {
+                matches!(
+                    sq.get("runState").and_then(|v| v.as_str()),
+                    Some("RUN_STATE_RUNNING") | Some("RUN_STATE_CANCELLING")
+                )
+            })
+        })
         .collect();
     if !running_titles.is_empty() {
         lines.push(format!("正在运行的对话：{}", running_titles.join("、")));
@@ -187,7 +271,7 @@ fn format_summary_text(snap: &Value) -> String {
         .iter()
         .filter(|c| c.get("interrupted").and_then(|v| v.as_bool()).unwrap_or(false))
         .take(8)
-        .map(label)
+        .map(|c| label(c, |sq| sq.get("interrupted").and_then(|v| v.as_bool()).unwrap_or(false)))
         .collect();
     if !intr_titles.is_empty() {
         lines.push(format!("异常中断/待发的对话：{}", intr_titles.join("、")));
@@ -201,7 +285,13 @@ fn format_summary_text(snap: &Value) -> String {
                 .unwrap_or(false)
         })
         .take(8)
-        .map(label)
+        .map(|c| {
+            label(c, |sq| {
+                sq.get("hasBackgroundTask")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+            })
+        })
         .collect();
     if !task_titles.is_empty() {
         lines.push(format!("存在后台任务的对话：{}", task_titles.join("、")));
@@ -234,7 +324,7 @@ fn tools_list_payload() -> Value {
             {
                 "name": "open_conversation_monitor",
                 "title": "打开对话状态监控面板",
-                "description": "打开实时对话状态监控看板，显示运行中 🟢、中断/队列待发/草稿 🟡、后台任务 🔵、自动置顶与英文标题自动汉化状态。",
+                "description": "打开实时对话状态监控看板，显示主对话与 /btw 侧边对话的运行中 🟢、中断/队列待发/草稿 🟡、后台任务 🔵、自动置顶与英文标题自动汉化状态。",
                 "inputSchema": {"properties": {}, "title": "open_conversation_monitorArguments", "type": "object"},
                 "_meta": pane_meta,
             },
@@ -248,13 +338,13 @@ fn tools_list_payload() -> Value {
             {
                 "name": "sync_now",
                 "title": "立即同步对话置顶与状态标识",
-                "description": "立即扫描全部对话并同步运行中置顶、🟢 运行标、🟡 中断/待发标、🔵 后台任务标与英文标题自动汉化。",
+                "description": "立即扫描全部主对话及 /btw 侧边对话，并同步运行中置顶、🟢 运行标、🟡 中断/待发标、🔵 后台任务标与英文标题自动汉化。",
                 "inputSchema": {"properties": {}, "title": "sync_nowArguments", "type": "object"},
             },
             {
                 "name": "set_monitor_config",
-                "title": "配置运行置顶、状态圆点与自动汉化",
-                "description": "开关自动置顶、点击切换后取消置顶(unpin_after_view)、运行中 🟢 标题标、后台任务 🔵 标题标、中断/队列待发/草稿 🟡 标题标、🟡 显示位置（left/right）与英文标题自动汉化(auto_translate)。",
+                "title": "配置运行置顶、状态圆点、自动汉化与主题模式",
+                "description": "开关自动置顶、点击切换后取消置顶(unpin_after_view)、运行中 🟢 标题标、后台任务 🔵 标题标、中断/队列待发/草稿 🟡 标题标、🟡 显示位置（left/right）、英文标题自动汉化(auto_translate)与面板外观主题(theme_mode: auto/dark/light)。",
                 "inputSchema": {
                     "properties": {
                         "auto_pin": {"anyOf": [{"type": "boolean"}, {"type": "null"}], "default": null, "title": "Auto Pin"},
@@ -263,7 +353,8 @@ fn tools_list_payload() -> Value {
                         "interrupted_badge": {"anyOf": [{"type": "boolean"}, {"type": "null"}], "default": null, "title": "Interrupted Badge"},
                         "interrupted_badge_pos": {"anyOf": [{"type": "string"}, {"type": "null"}], "default": null, "title": "Interrupted Badge Pos"},
                         "task_badge": {"anyOf": [{"type": "boolean"}, {"type": "null"}], "default": null, "title": "Task Badge"},
-                        "auto_translate": {"anyOf": [{"type": "boolean"}, {"type": "null"}], "default": null, "title": "Auto Translate"}
+                        "auto_translate": {"anyOf": [{"type": "boolean"}, {"type": "null"}], "default": null, "title": "Auto Translate"},
+                        "theme_mode": {"anyOf": [{"type": "string", "enum": ["auto", "dark", "light"]}, {"type": "null"}], "default": null, "title": "Theme Mode"}
                     },
                     "title": "set_monitor_configArguments",
                     "type": "object"
@@ -368,9 +459,19 @@ fn handle_tool_call(state: &SharedState, name: &str, args: &Value) -> Result<Val
                     .map(String::from),
                 task_badge: args.get("task_badge").and_then(|v| v.as_bool()),
                 auto_translate: args.get("auto_translate").and_then(|v| v.as_bool()),
+                theme_mode: args
+                    .get("theme_mode")
+                    .and_then(|v| v.as_str())
+                    .map(String::from),
             };
-            update_config(Some(&state.data_dir), patch);
-            Ok(tool_result(state.refresh_snapshot(false, false)))
+            let affects_sync = patch.affects_sync();
+            let updated_cfg = update_config(Some(&state.data_dir), patch);
+            let snap = if affects_sync {
+                state.refresh_snapshot(false, false)
+            } else {
+                state.patch_cached_config(&updated_cfg)
+            };
+            Ok(tool_result(snap))
         }
         "translate_titles" => {
             let res = translate_all_titles(Some(&state.data_dir), 4);
@@ -487,8 +588,11 @@ fn hook_udp_listener(state: Arc<SharedState>) {
     while !state.stop.load(Ordering::Relaxed) {
         match sock.recv_from(&mut buf) {
             Ok((n, peer)) => {
-                if n == 0 || state.stop.load(Ordering::Relaxed) {
+                if state.stop.load(Ordering::Relaxed) {
                     break;
+                }
+                if n == 0 {
+                    continue;
                 }
                 let _ = sock.send_to(b"ok", peer);
                 if let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&buf[..n]) {
@@ -515,6 +619,7 @@ fn background_poller(state: Arc<SharedState>) {
     while !state.stop.load(Ordering::Relaxed) {
         let mut res = json!({});
         let mut handled_events = 0usize;
+        let mut any_hook_ok = false;
 
         loop {
             let ev_opt = state
@@ -545,12 +650,19 @@ fn background_poller(state: Arc<SharedState>) {
                 ev.get("fully_idle"),
             );
             if ev_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+                any_hook_ok = true;
+                if ev_res.get("changes").and_then(|v| v.as_u64()).unwrap_or(0) > 0 {
+                    state.clear_snapshot_cache();
+                }
                 res = ev_res;
                 last_err.clear();
+            } else {
+                state.clear_snapshot_cache();
+                res = ev_res;
             }
         }
 
-        if handled_events == 0 || state.is_ui_active() {
+        if handled_events == 0 || !any_hook_ok || state.is_ui_active() {
             res = sync_all(Some(&state.data_dir), None, None, false, None, false);
             if res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
                 last_err.clear();
@@ -558,6 +670,7 @@ fn background_poller(state: Arc<SharedState>) {
                     state.adopt_snapshot(cached);
                 }
             } else {
+                state.clear_snapshot_cache();
                 let err = res
                     .get("error")
                     .and_then(|v| v.as_str())
@@ -570,16 +683,18 @@ fn background_poller(state: Arc<SharedState>) {
             }
         }
 
+        let sync_ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
         let interval = if res
             .get("has_pending")
             .and_then(|v| v.as_bool())
             .unwrap_or(false)
         {
             SETTLE_POLL_SEC
-        } else if res
-            .get("has_active")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
+        } else if !sync_ok
+            || res
+                .get("has_active")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
             || state.is_ui_active()
         {
             let st = load_state(&state.data_dir);
@@ -760,7 +875,13 @@ pub fn run_mcp_stdio(explicit_data_dir: Option<&Path>) {
     shared.wake();
     shared.wake_udp();
     let _ = udp_thread.join();
-    let _ = poll_thread.join();
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    while !poll_thread.is_finished() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(50));
+    }
+    if poll_thread.is_finished() {
+        let _ = poll_thread.join();
+    }
 }
 
 #[cfg(test)]

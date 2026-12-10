@@ -90,7 +90,7 @@ dependencies = [
 
 [[package]]
 name = "conversation-monitor"
-version = "2.2.0"
+version = "2.4.0"
 dependencies = [
  "chrono",
  "regex",
