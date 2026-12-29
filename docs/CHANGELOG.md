@@ -2,6 +2,14 @@
 
 All notable changes to `antigravity-conversation-monitor` are documented in this file.
 
+## [2.4.1] - 2026-12-29
+
+### Fixed
+- **已删除 / 缺失文件与已归档对话自动清理 (`engine.rs`)**：适配 `agy v1.6.5` 缺失文件自动取消置顶行为——对 `GetConversation` 与 `UpdateConversation` 统一识别 HTTP `400`/`404` 及 Connect/gRPC `not_found` / `no such file` / `does not exist` 错误，立即清理 `managed_pins`、`managed_titles`、`active_runs` 与 `dismissed_interruptions`（不再错误回滚幽灵置顶）；当被追踪的空闲对话被归档时自动取消托管置顶一次并释放追踪，避免无谓的 10s 高频轮询。
+- **蜂群与交互工具防误报中断 (`classifier.rs`)**：将 `swarm_wait` 与 `ask_user_question` 加入 `INTERACTIVE_OR_TERMINAL_TOOLS`，避免正常休眠候命的蜂群子代理或等待用户回答的对话被误标为 `🟡` 异常中断。
+- **补齐 `antigravity-cli` Daemon 发现 (`rpc.rs`)**：在 `find_language_server_info()` 扫描目录中补全 `antigravity-cli/daemon`，与 `config.rs` 数据根目录保持一致。
+- **未展开 `${PLUGIN_DATA}` 路径防护与代码质量 (`config.rs` / `main.rs` / `updater.rs`)**：新增 `is_unexpanded_data_dir()` 防护，忽略字面量 `${PLUGIN_DATA}` / `$PLUGIN_DATA` / `%PLUGIN_DATA%` 避免落盘到错误目录；修复文件锁显式 `.truncate(false)` 与更新器重复分支 Clippy 告警。
+
 ## [2.4.0] - 2026-12-10
 
 ### Added & Changed

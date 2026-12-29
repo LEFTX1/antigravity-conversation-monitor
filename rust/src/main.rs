@@ -7,7 +7,7 @@ mod rpc;
 mod translator;
 mod updater;
 
-use crate::config::get_data_dir;
+use crate::config::{get_data_dir, is_unexpanded_data_dir};
 use crate::engine::{
     get_snapshot, process_hook_event, restore_all_managed, run_hook, sync_all,
     translate_all_titles,
@@ -28,14 +28,14 @@ fn main() {
             is_mcp = true;
         } else if args[i] == "--data_dir" {
             if i + 1 < args.len() {
-                if !args[i + 1].trim().is_empty() {
-                    data_dir = Some(PathBuf::from(&args[i + 1]));
+                if !is_unexpanded_data_dir(&args[i + 1]) {
+                    data_dir = Some(PathBuf::from(args[i + 1].trim()));
                 }
                 i += 1;
             }
         } else if let Some(val) = args[i].strip_prefix("--data_dir=") {
-            if !val.trim().is_empty() {
-                data_dir = Some(PathBuf::from(val));
+            if !is_unexpanded_data_dir(val) {
+                data_dir = Some(PathBuf::from(val.trim()));
             }
         }
         i += 1;
@@ -51,8 +51,8 @@ fn main() {
         let dd = ev
             .get("data_dir")
             .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
+            .filter(|s| !is_unexpanded_data_dir(s))
+            .map(|s| PathBuf::from(s.trim()))
             .or(data_dir);
         let resolved_dd = get_data_dir(dd.as_deref());
         let event_name = ev.get("event").and_then(|v| v.as_str()).unwrap_or("");

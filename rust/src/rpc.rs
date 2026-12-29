@@ -279,7 +279,7 @@ pub fn find_language_server_info(
 
     let home = home_dir()?;
     let mut candidates: Vec<(SystemTime, PathBuf)> = Vec::new();
-    for sub in ["antigravity", "antigravity-ide"] {
+    for sub in ["antigravity", "antigravity-ide", "antigravity-cli"] {
         let ddir = home.join(".gemini").join(sub).join("daemon");
         if let Ok(entries) = fs::read_dir(&ddir) {
             for entry in entries.flatten() {

@@ -3,7 +3,7 @@
   "name": "conversation-monitor",
   "displayName": "对话状态监控",
   "description": "自动置顶运行中对话（含对话内 /btw 侧边对话）并加 🟢 状态标；存在运行中后台任务时自动标记 🔵；任务因额度/网络中断、存在队列待发消息或持久化草稿时自动在标题左/右侧标记 🟡，结束或恢复后自动消失；并内置英文对话标题自动汉化为简体中文。",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "logo": "assets/logo.svg",
   "author": {
     "name": "LEFTX1",

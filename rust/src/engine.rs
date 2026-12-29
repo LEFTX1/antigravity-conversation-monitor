@@ -824,6 +824,20 @@ fn record_interrupted(
     }
 }
 
+fn is_not_found_rpc_error(err: &RpcError) -> bool {
+    match err {
+        RpcError::Http(400 | 404, _) => true,
+        RpcError::Http(_, msg) => {
+            let low = msg.to_ascii_lowercase();
+            low.contains("not_found")
+                || low.contains("not found")
+                || low.contains("no such file")
+                || low.contains("does not exist")
+        }
+        RpcError::Transport(_) => false,
+    }
+}
+
 fn clear_tracking_for_cid(state: &mut MonitorState, managed_pins: &mut HashSet<String>, cid: &str) {
     managed_pins.remove(cid);
     state.pin_watch.remove(cid);
@@ -1848,7 +1862,7 @@ pub fn sync_all_with(
                         by_id.insert(tid, conv);
                     }
                 }
-                Err(RpcError::Http(code, _)) if code == 400 || code == 404 => {
+                Err(ref err) if is_not_found_rpc_error(err) => {
                     // If `trajectories` didn't expose `tid` yet (e.g. brand-new /btw hook),
                     // check parentReferences before assuming it's deleted.
                     if hint_cid == Some(tid.as_str()) {
@@ -1885,6 +1899,7 @@ pub fn sync_all_with(
                         }
                     }
                     clear_tracking_for_cid(&mut state, &mut managed_pins, &tid);
+                    state.dismissed_interruptions.remove(&tid);
                 }
                 Err(_) => {}
             }
@@ -2009,6 +2024,67 @@ pub fn sync_all_with(
                     by_id.insert(cid, conv);
                     changes += 1;
                 }
+            }
+            continue;
+        }
+
+        let is_archived = conv
+            .get("annotations")
+            .and_then(|a| a.get("archived"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let has_running_side = side_index
+            .parent_to_sides
+            .get(&cid)
+            .map(|list| {
+                list.iter().any(|(sid, _)| {
+                    side_index
+                        .side_trajs
+                        .get(sid)
+                        .map(|t| is_active_state(trajectory_run_state(t)))
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false);
+        let raw_run_state = conv
+            .get("state")
+            .and_then(|s| s.get("runState"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("RUN_STATE_IDLE");
+        let hinted_running = hint_cid == Some(cid.as_str()) && hint_mode == Some("running");
+        if is_archived && !is_active_state(raw_run_state) && !has_running_side && !hinted_running {
+            let need_unpin = managed_pins.contains(&cid) && cur_pinned;
+            let mut unpin_ok = true;
+            if need_unpin {
+                match backend.rpc_conversation(
+                    "UpdateConversation",
+                    &json!({ "conversationId": cid, "annotations": { "pinned": false } }),
+                    &addr,
+                    &csrf,
+                ) {
+                    Ok(_) => {
+                        if let Some(ann) =
+                            conv.get_mut("annotations").and_then(|v| v.as_object_mut())
+                        {
+                            ann.insert("pinned".into(), json!(false));
+                        }
+                        changes += 1;
+                    }
+                    Err(ref exc) if is_not_found_rpc_error(exc) => {
+                        state.dismissed_interruptions.remove(&cid);
+                    }
+                    Err(exc) => {
+                        unpin_ok = false;
+                        let short: String = cid.chars().take(8).collect();
+                        log_msg(
+                            &resolved_dir,
+                            &format!("Failed unpin archived {short}: {exc}"),
+                        );
+                    }
+                }
+            }
+            if unpin_ok {
+                clear_tracking_for_cid(&mut state, &mut managed_pins, &cid);
             }
             continue;
         }
@@ -2279,31 +2355,40 @@ pub fn sync_all_with(
                     );
                 }
                 Err(exc) => {
-                    // Roll back tentative pin/title tracking when LS rejects the patch.
-                    if patch.contains_key("pinned") {
-                        if prev_managed_pin {
-                            managed_pins.insert(cid.clone());
-                        } else {
-                            managed_pins.remove(&cid);
-                        }
-                        if let Some(pw) = prev_pin_watch {
-                            state.pin_watch.insert(cid.clone(), pw);
-                        } else {
-                            state.pin_watch.remove(&cid);
-                        }
-                    }
-                    if patch.contains_key("title") {
-                        if let Some(mt) = prev_managed_title {
-                            state.managed_titles.insert(cid.clone(), mt);
-                        } else {
-                            state.managed_titles.remove(&cid);
-                        }
-                    }
                     let short: String = cid.chars().take(8).collect();
-                    log_msg(
-                        &resolved_dir,
-                        &format!("Failed UpdateConversation {short}: {exc}"),
-                    );
+                    if is_not_found_rpc_error(&exc) {
+                        clear_tracking_for_cid(&mut state, &mut managed_pins, &cid);
+                        state.dismissed_interruptions.remove(&cid);
+                        log_msg(
+                            &resolved_dir,
+                            &format!("Cleared tracking for missing conversation {short}: {exc}"),
+                        );
+                    } else {
+                        // Roll back tentative pin/title tracking when LS rejects the patch.
+                        if patch.contains_key("pinned") {
+                            if prev_managed_pin {
+                                managed_pins.insert(cid.clone());
+                            } else {
+                                managed_pins.remove(&cid);
+                            }
+                            if let Some(pw) = prev_pin_watch {
+                                state.pin_watch.insert(cid.clone(), pw);
+                            } else {
+                                state.pin_watch.remove(&cid);
+                            }
+                        }
+                        if patch.contains_key("title") {
+                            if let Some(mt) = prev_managed_title {
+                                state.managed_titles.insert(cid.clone(), mt);
+                            } else {
+                                state.managed_titles.remove(&cid);
+                            }
+                        }
+                        log_msg(
+                            &resolved_dir,
+                            &format!("Failed UpdateConversation {short}: {exc}"),
+                        );
+                    }
                 }
             }
         }
@@ -4394,5 +4479,67 @@ mod tests {
             "Manual unpin during same side-question turn must be respected"
         );
         assert_eq!(f.title(parent_cid), "🟢 主任务分析");
+    }
+
+    #[test]
+    fn test_missing_deleted_and_archived_conversation_cleanup() {
+        let f = Fixture::new("missing_archived_cleanup");
+        let cid = f.cid;
+
+        // 1. Pin & badge a running conversation, plus record a dismissed interruption
+        f.set_run_state(cid, "RUN_STATE_RUNNING");
+        sync_all_with(&f.backend, &f.env, Some(&f.data_dir), None, None, false, None, false);
+        assert!(f.pinned(cid));
+        assert_eq!(f.title(cid), "🟢 测试任务");
+        {
+            let mut st = load_state(&f.data_dir);
+            st.dismissed_interruptions.insert(cid.into(), "1:2026-12-29T00:00:00Z".into());
+            save_state(&f.data_dir, &st);
+        }
+
+        // 2. Conversation file is deleted from disk / LS (404 on GetConversation) -> all tracking & dismissed cleared
+        f.backend.conv_db.borrow_mut().remove(cid);
+        let res_del = sync_all_with(&f.backend, &f.env, Some(&f.data_dir), None, None, false, None, false);
+        assert_eq!(res_del["ok"], json!(true));
+        let st_del = load_state(&f.data_dir);
+        assert!(!st_del.managed_pins.iter().any(|p| p == cid));
+        assert!(!st_del.managed_titles.contains_key(cid));
+        assert!(!st_del.active_runs.contains_key(cid));
+        assert!(!st_del.dismissed_interruptions.contains_key(cid));
+        assert_eq!(res_del["has_active"], json!(false));
+
+        // 3. Re-add conversation, pin while running, then archive while idle -> unpins once & clears tracking
+        f.backend.conv_db.borrow_mut().insert(
+            cid.into(),
+            json!({
+                "id": cid,
+                "metadata": {"createTime": "2026-12-29T09:00:00Z", "rootConversationId": cid},
+                "annotations": {"title": "待归档任务", "pinned": false},
+                "state": {"runState": "RUN_STATE_RUNNING", "summary": "待归档任务", "updateTime": "2026-12-29T09:00:00Z"},
+            }),
+        );
+        sync_all_with(&f.backend, &f.env, Some(&f.data_dir), None, None, false, None, false);
+        assert!(f.pinned(cid));
+
+        {
+            let mut db = f.backend.conv_db.borrow_mut();
+            let c = db.get_mut(cid).unwrap();
+            c["state"]["runState"] = json!("RUN_STATE_IDLE");
+            c["annotations"]["archived"] = json!(true);
+        }
+        let res_arch = sync_all_with(&f.backend, &f.env, Some(&f.data_dir), None, None, false, None, false);
+        assert_eq!(res_arch["ok"], json!(true));
+        assert!(!f.pinned(cid), "archived idle conversation with managed pin must be unpinned");
+        let st_arch = load_state(&f.data_dir);
+        assert!(!st_arch.managed_pins.iter().any(|p| p == cid));
+        assert!(!st_arch.managed_titles.contains_key(cid));
+        assert_eq!(res_arch["has_active"], json!(false));
+
+        // 4. Error helper classifies HTTP 404/400 and gRPC/Connect not_found / missing-file errors cleanly
+        assert!(is_not_found_rpc_error(&RpcError::Http(404, "not found".into())));
+        assert!(is_not_found_rpc_error(&RpcError::Http(400, "bad id".into())));
+        assert!(is_not_found_rpc_error(&RpcError::Http(500, "code=not_found: no such file".into())));
+        assert!(!is_not_found_rpc_error(&RpcError::Http(503, "temporarily unavailable".into())));
+        assert!(!is_not_found_rpc_error(&RpcError::Transport("connection reset".into())));
     }
 }

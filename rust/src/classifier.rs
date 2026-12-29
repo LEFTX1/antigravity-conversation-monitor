@@ -9,8 +9,14 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const INTERACTIVE_OR_TERMINAL_TOOLS: &[&str] =
-    &["finish", "ask_question", "notify_user", "exit_plan_mode"];
+const INTERACTIVE_OR_TERMINAL_TOOLS: &[&str] = &[
+    "finish",
+    "ask_question",
+    "ask_user_question",
+    "notify_user",
+    "exit_plan_mode",
+    "swarm_wait",
+];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TailInterruption {
@@ -808,14 +814,25 @@ mod tests {
         write_steps(vec![
             serde_json::json!({"step_index": 7, "type": "ERROR_MESSAGE", "status": "DONE", "error": "", "content": "HTTP 429 Too Many Requests", "created_at": "2026-11-29T09:03:00Z"}),
         ]);
-        let res_empty_err = inspect_tail_interruption(cid, &[tmp.clone()]).unwrap();
+        let res_empty_err = inspect_tail_interruption(cid, std::slice::from_ref(&tmp)).unwrap();
         assert_eq!(res_empty_err.reason, "quota");
 
         write_steps(vec![
             serde_json::json!({"step_index": 8, "type": "ERROR_MESSAGE", "status": "DONE", "error": {"code": 503, "message": "service unavailable"}, "created_at": "2026-11-29T09:04:00Z"}),
         ]);
-        let res_obj_err = inspect_tail_interruption(cid, &[tmp.clone()]).unwrap();
+        let res_obj_err = inspect_tail_interruption(cid, std::slice::from_ref(&tmp)).unwrap();
         assert_eq!(res_obj_err.reason, "quota");
+
+        // Swarm wait and ask_user_question cleanly park the turn and must NOT be flagged incomplete
+        write_steps(vec![
+            serde_json::json!({"step_index": 9, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [{"name": "swarm_wait"}], "created_at": "2026-11-29T09:05:00Z"}),
+        ]);
+        assert!(inspect_tail_interruption(cid, std::slice::from_ref(&tmp)).is_none());
+
+        write_steps(vec![
+            serde_json::json!({"step_index": 10, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [{"name": "ask_user_question"}], "created_at": "2026-11-29T09:06:00Z"}),
+        ]);
+        assert!(inspect_tail_interruption(cid, std::slice::from_ref(&tmp)).is_none());
 
         let _ = fs::remove_dir_all(&tmp);
     }

@@ -210,12 +210,23 @@ pub fn atomic_write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Err(last_err.unwrap_or_else(|| std::io::Error::other("atomic rename failed")))
 }
 
+pub fn is_unexpanded_data_dir(raw: &str) -> bool {
+    let s = raw.trim();
+    s.is_empty()
+        || s.contains("${PLUGIN_DATA}")
+        || s.contains("$PLUGIN_DATA")
+        || s.to_ascii_uppercase().contains("%PLUGIN_DATA%")
+}
+
 pub fn get_data_dir(explicit_dir: Option<&Path>) -> PathBuf {
-    let resolved = if let Some(d) = explicit_dir.filter(|p| !p.as_os_str().is_empty()) {
-        d.to_path_buf()
+    let resolved = if let Some(d) = explicit_dir
+        .and_then(|p| p.to_str())
+        .filter(|s| !is_unexpanded_data_dir(s))
+    {
+        PathBuf::from(d.trim())
     } else if let Ok(env_dir) = env::var("PLUGIN_DATA") {
         let trimmed = env_dir.trim();
-        if !trimmed.is_empty() {
+        if !is_unexpanded_data_dir(trimmed) {
             PathBuf::from(trimmed)
         } else {
             detect_default_data_dir()
@@ -322,6 +333,7 @@ pub fn acquire_state_lock(data_dir: &Path, timeout_sec: f64) -> Option<StateLock
     let lock_path = data_dir.join("sync.lock");
     let file = OpenOptions::new()
         .create(true)
+        .truncate(false)
         .read(true)
         .write(true)
         .open(&lock_path)
@@ -653,4 +665,21 @@ pub fn save_state_if_changed(
     }
     save_state(data_dir, state);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_unexpanded_data_dir_guard() {
+        assert!(is_unexpanded_data_dir(""));
+        assert!(is_unexpanded_data_dir("   "));
+        assert!(is_unexpanded_data_dir("${PLUGIN_DATA}"));
+        assert!(is_unexpanded_data_dir("${PLUGIN_DATA}/sub"));
+        assert!(is_unexpanded_data_dir("$PLUGIN_DATA"));
+        assert!(is_unexpanded_data_dir("%PLUGIN_DATA%"));
+        assert!(is_unexpanded_data_dir("%plugin_data%\\cache"));
+        assert!(!is_unexpanded_data_dir("C:\\Users\\demo\\plugin_data\\conversation-monitor"));
+    }
 }

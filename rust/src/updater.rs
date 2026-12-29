@@ -294,12 +294,11 @@ where
         .unwrap_or("")
         .trim()
         .to_string();
-    if !pending_ver.is_empty() {
-        if applied_pid != 0 && applied_pid != cur_pid {
-            pending_ver.clear();
-        } else if applied_pid == 0 && !is_newer_version(Some(&pending_ver), Some(&local_ver)) {
-            pending_ver.clear();
-        }
+    if !pending_ver.is_empty()
+        && ((applied_pid != 0 && applied_pid != cur_pid)
+            || (applied_pid == 0 && !is_newer_version(Some(&pending_ver), Some(&local_ver))))
+    {
+        pending_ver.clear();
     }
     if let Some(ref eb) = effective_boot {
         if !eb.is_empty() && !local_ver.is_empty() && eb != &local_ver {
